@@ -1,0 +1,226 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0a0e1c">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <title>AI Keychain</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/static/icon-192.png">
+  <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
+  <link rel="stylesheet" href="/static/app.css?v=13">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <span class="brand-eyes" aria-hidden="true"><i></i><i></i></span>
+      <span>AI Keychain</span>
+    </div>
+    <div class="pills">
+      <span class="pill" id="pillServer" title="Phone server link"><i class="dot"></i><span>Server</span></span>
+      <span class="pill" id="pillDevice" title="Keychain link"><i class="dot"></i><span>Keychain</span></span>
+    </div>
+  </header>
+
+  <main id="main">
+    <!-- ============================ DEVICE ============================ -->
+    <section class="view active" id="view-device" aria-label="Device">
+      <div class="card oled-card">
+        <div class="oled-frame">
+          <canvas id="oled" width="128" height="64" aria-label="Live OLED mirror"></canvas>
+          <div class="oled-overlay" id="oledOverlay">
+            <div class="oled-eyes"><i></i><i></i></div>
+            <p id="oledOverlayText">Waiting for keychain…</p>
+          </div>
+        </div>
+        <div class="oled-meta">
+          <span class="chip" id="chipScreen">—</span>
+          <span class="chip ghost" id="chipMood">mood —</span>
+          <label class="switch small"><input type="checkbox" id="mirrorToggle" checked><span></span>Live mirror</label>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Keychain buttons</h2><span class="hint">tap or hold — just like the real ones</span></div>
+        <div class="remote">
+          <button class="rbtn" data-btn="D6"><span class="ring"></span><b>D6</b><small>Meeting notes</small></button>
+          <button class="rbtn" data-btn="D7"><span class="ring"></span><b>D7</b><small>AI chat</small></button>
+          <button class="rbtn" data-btn="D10"><span class="ring"></span><b>D10</b><small>Next</small></button>
+        </div>
+        <p class="remote-hint" id="remoteHint">Home: D6 = record a meeting · D7 = AI chat · D10 = status / hold for mood</p>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>AI pipeline</h2><span class="chip mode" id="pipeMode">idle</span></div>
+        <ol class="stepper" id="stepper">
+          <li data-step="listening"><i></i><span>Listen</span></li>
+          <li data-step="transcribing"><i></i><span>Transcribe</span></li>
+          <li data-step="thinking"><i></i><span>Think</span></li>
+          <li data-step="reply"><i></i><span>Reply</span></li>
+        </ol>
+        <div class="meter" aria-label="Mic level"><div id="levelBar"></div></div>
+        <div class="exchange" id="exchange">
+          <p class="muted">D6 records a meeting and writes notes. D7 opens a chat with the AI.</p>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Eye mood</h2></div>
+        <div class="moods" id="moods">
+          <button data-mood="0">😐<span>Neutral</span></button>
+          <button data-mood="1">😊<span>Happy</span></button>
+          <button data-mood="2">🤔<span>Curious</span></button>
+          <button data-mood="3">😠<span>Annoyed</span></button>
+          <button data-mood="4">😢<span>Sad</span></button>
+          <button data-mood="5">😴<span>Sleepy</span></button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><h2>Keychain status</h2><span class="hint" id="seenAgo"></span></div>
+        <div class="stats" id="devStats"></div>
+      </div>
+    </section>
+
+    <!-- ============================ NOTES ============================ -->
+    <section class="view" id="view-notes" aria-label="Notes">
+      <div class="card">
+        <div class="card-head"><h2>Meeting notes</h2><span class="chip" id="notesCount">0</span></div>
+        <p class="hint" style="margin-bottom:10px">Press D6 on the keychain to record a meeting. When you finish, the AI writes the notes and saves them here with the full transcript.</p>
+        <form class="composer" id="noteAsk">
+          <input id="noteAskInput" placeholder="Or paste / type text to turn into notes…" autocomplete="off">
+          <button class="btn primary" type="submit">Make notes</button>
+        </form>
+        <div class="pending-note" id="pendingNote" hidden></div>
+        <div class="toolbar">
+          <input type="search" id="noteSearch" placeholder="Search notes">
+          <a class="btn ghost" href="/api/notes/export" download>Export</a>
+          <button class="btn ghost danger" id="notesClear">Clear</button>
+        </div>
+      </div>
+      <div id="notesList" class="list"></div>
+    </section>
+
+    <!-- ============================ CHAT ============================ -->
+    <section class="view" id="view-chat" aria-label="Chat">
+      <div class="chat-head card">
+        <div>
+          <h2>AI Chat</h2>
+          <p class="hint">One conversation shared with the keychain (hold D7 there).</p>
+        </div>
+        <div class="chat-actions">
+          <label class="switch small" title="Also show replies on the keychain OLED"><input type="checkbox" id="pushToggle" checked><span></span>On keychain</label>
+          <button class="btn ghost" id="newTopic">New topic</button>
+        </div>
+      </div>
+      <div class="chat" id="chatList"></div>
+      <form class="composer chat-composer" id="chatForm">
+        <input id="chatInput" placeholder="Message the AI…" autocomplete="off">
+        <button class="btn primary" type="submit" aria-label="Send">Send</button>
+      </form>
+    </section>
+
+    <!-- ============================ DIAGNOSE ============================ -->
+    <section class="view" id="view-diag" aria-label="Diagnostics">
+      <div class="card">
+        <div class="card-head"><h2>System check</h2><button class="btn primary" id="runChecks">Run all tests</button></div>
+        <ul class="checks" id="checks"></ul>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Microphone</h2><span class="hint">last recording</span></div>
+        <div class="meter big"><div id="levelBar2"></div></div>
+        <div class="stats" id="micStats"></div>
+        <audio id="lastAudio" controls preload="none"></audio>
+      </div>
+      <div class="card">
+        <div class="card-head"><h2>Test the full pipeline</h2></div>
+        <form class="composer" id="pipeTest">
+          <select id="pipeTestMode"><option value="note">Note</option><option value="chat">Chat</option></select>
+          <input id="pipeTestInput" value="Give me one fun fact about space." autocomplete="off">
+          <button class="btn primary" type="submit">Run</button>
+        </form>
+        <p class="hint">Sends the question through the keychain so you can watch the OLED react.</p>
+      </div>
+      <div class="card">
+        <div class="card-head">
+          <h2>Live log</h2>
+          <div class="seg" id="logFilter">
+            <button data-f="all" class="on">All</button><button data-f="keychain">Keychain</button><button data-f="ai">AI</button><button data-f="app">App</button>
+          </div>
+        </div>
+        <div class="log" id="log"></div>
+      </div>
+    </section>
+
+    <!-- ============================ SETTINGS ============================ -->
+    <section class="view" id="view-settings" aria-label="Settings">
+      <div class="card">
+        <div class="card-head"><h2>Connect</h2></div>
+        <p class="hint" id="connectHint">Open the app on your phone at one of these addresses, then use your browser's <b>Add to Home screen</b> (or install the Android app from <code>android_app/</code>). The keychain finds this server by itself (UDP discovery).</p>
+        <ul class="addr" id="addrList"></ul>
+        <button class="btn primary" id="installBtn" hidden>Install app</button>
+        <button class="btn ghost" id="switchServer" hidden>Switch server</button>
+      </div>
+      <div class="card" id="wifiCard">
+        <div class="card-head"><h2>Keychain Wi-Fi</h2><span class="hint" id="wifiNow"></span></div>
+        <p class="hint">The keychain remembers up to 5 networks. <b>Automatic</b> joins the strongest one in range; <b>Use now</b> switches to a network straight away and keeps it. Going out? Tap <b>Use now</b> on your phone's hotspot (set the hotspot to <b>2.4 GHz</b> — the keychain can't see 5 GHz). On the keychain itself: tap D10 for the status card, then D7 switches Wi-Fi.</p>
+        <ul class="addr" id="wifiList"></ul>
+        <form id="wifiForm" class="wifi-form">
+          <input id="wifiSsid" placeholder="Network name (SSID)" autocomplete="off" maxlength="32">
+          <input id="wifiPass" type="password" placeholder="Password" autocomplete="new-password" maxlength="63">
+          <button class="btn primary" type="submit">Add to keychain</button>
+        </form>
+      </div>
+      <div class="card" id="langCard" hidden>
+        <div class="card-head"><h2>Language</h2></div>
+        <p class="hint">Speak to the keychain in English, Hindi or Marathi. <b>Auto</b> answers in the language you used. Replies and notes are shown on screen only (the keychain shows them in Latin letters); nothing is ever played aloud.</p>
+        <div class="seg wide" id="langSeg">
+          <button data-lang="auto">Auto</button><button data-lang="en">English</button><button data-lang="hi">हिंदी</button><button data-lang="mr">मराठी</button>
+        </div>
+        <label class="field"><span>Speech recognition</span>
+          <select id="sttSelect" style="width:100%"><option value="cloud">Cloud (English, Hindi, Marathi; best accuracy)</option><option value="offline">Offline (English only, no internet)</option></select>
+        </label>
+      </div>
+      <form class="card" id="settingsForm">
+        <div class="card-head"><h2>AI settings</h2></div>
+        <label class="field"><span>NVIDIA API key</span><input type="password" id="setKey" placeholder="leave blank to keep current" autocomplete="off"></label>
+        <p class="hint" id="keyState"></p>
+        <label class="field"><span>Model</span><input id="setModel" autocomplete="off"></label>
+        <label class="field"><span>Google Gemini API key (optional: much better Hindi and Marathi recognition)</span><input type="password" id="setGemini" placeholder="leave blank to keep current" autocomplete="off"></label>
+        <p class="hint" id="geminiState"></p>
+        <label class="field"><span>Vosk model folder</span><input id="setVosk" autocomplete="off"></label>
+        <button class="btn primary" type="submit">Save settings</button>
+      </form>
+      <div class="card">
+        <div class="card-head"><h2>Button guide</h2></div>
+        <table class="guide">
+          <thead><tr><th>Screen</th><th>D6</th><th>D7</th><th>D10</th></tr></thead>
+          <tbody>
+            <tr><td>Home (eyes)</td><td>Start recording a meeting</td><td>Open AI Chat</td><td>Tap: status card · Hold: next mood</td></tr>
+            <tr><td>Meeting recording</td><td>Tap: pause / resume · Hold: finish and write notes</td><td>—</td><td>Hold 3 s: discard</td></tr>
+            <tr><td>Writing notes / thinking</td><td>—</td><td>—</td><td>Cancel</td></tr>
+            <tr><td>Notes summary</td><td>Record another meeting</td><td>—</td><td>Tap: next page · Hold: close</td></tr>
+            <tr><td>AI Chat</td><td>New topic</td><td>Hold to talk, release to send</td><td>Tap: next page · Hold: exit</td></tr>
+          </tbody>
+        </table>
+        <p class="hint">Tap = under 0.8 s · Hold = 0.8 s or longer (a progress bar on the OLED shows what a hold will do). Meeting notes are saved automatically. If the phone link drops during a meeting, the keychain keeps recording and continues when it reconnects. After 10 idle minutes the eyes fall asleep — any button wakes them.</p>
+      </div>
+      <p class="about" id="about"></p>
+    </section>
+  </main>
+
+  <nav class="tabbar" id="tabbar">
+    <button data-view="device" class="on"><svg viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="3"/><circle cx="10" cy="9" r="1.4"/><circle cx="14" cy="9" r="1.4"/></svg><span>Device</span></button>
+    <button data-view="notes"><svg viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6z"/><path d="M9 10h6M9 14h6M9 18h4"/></svg><span>Notes</span></button>
+    <button data-view="chat"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg><span>Chat</span></button>
+    <button data-view="diag"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span>Diagnose</span></button>
+    <button data-view="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg><span>Settings</span></button>
+  </nav>
+
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="/static/app.js?v=13" defer></script>
+</body>
+</html>

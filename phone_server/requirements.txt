@@ -1,0 +1,8 @@
+# AI Keychain phone server
+websockets>=13.0
+flask>=3.0
+requests>=2.31
+python-dotenv>=1.0
+# Offline speech-to-text. On a laptop/desktop: `vosk`.
+# On Android Termux use `vosk-termux` instead (pip install vosk-termux).
+vosk>=0.3.45 ; platform_machine == "x86_64" or platform_machine == "AMD64"

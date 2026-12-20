@@ -1,0 +1,309 @@
+package com.aikeychain.app;
+
+import android.app.Activity;
+import android.app.DownloadManager;
+import android.content.ClipData;
+import android.content.ClipboardManager;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.DhcpInfo;
+import android.net.Uri;
+import android.net.wifi.WifiManager;
+import android.os.Bundle;
+import android.os.Environment;
+import android.os.Handler;
+import android.os.Looper;
+import android.webkit.JavascriptInterface;
+import android.webkit.URLUtil;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceError;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebSettings;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.Toast;
+
+import java.net.DatagramPacket;
+import java.net.DatagramSocket;
+import java.net.InetAddress;
+import java.net.SocketTimeoutException;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * AI Keychain — the phone app.
+ *
+ * By default the phone itself is the keychain's brain (BrainService: speech,
+ * AI, notes, chat) and this screen shows it at http://127.0.0.1:5000.
+ * "Switch server" can point it at another brain (e.g. the laptop server),
+ * found with the same UDP discovery the keychain uses.
+ */
+public class MainActivity extends Activity {
+    private static final int DISCOVERY_PORT = 8766;
+    private static final String SETUP_URL = "file:///android_asset/setup.html";
+    static final String LOCAL_URL = "http://127.0.0.1:5000/";
+
+    private WebView web;
+    private SharedPreferences prefs;
+    private String serverUrl;
+    private final Handler ui = new Handler(Looper.getMainLooper());
+    private volatile boolean discovering = false;
+    private int localRetries = 0;
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+        prefs = getSharedPreferences("aikc", MODE_PRIVATE);
+        if (!prefs.getBoolean("v2", false)) {
+            // v2: the phone is the brain. Start there (the laptop is one tap away in Switch server).
+            prefs.edit().putBoolean("v2", true).putBoolean("brain_on", true).putString("server", LOCAL_URL).apply();
+        }
+        serverUrl = prefs.getString("server", LOCAL_URL);
+        if (brainOn()) BrainService.start(this);
+
+        web = new WebView(this);
+        web.setBackgroundColor(0xFF0A0E1C);
+        setContentView(web);
+
+        WebSettings s = web.getSettings();
+        s.setJavaScriptEnabled(true);
+        s.setDomStorageEnabled(true);
+        s.setMediaPlaybackRequiresUserGesture(false);
+        s.setAllowFileAccess(true);
+        s.setUserAgentString(s.getUserAgentString() + " AIKeychainApp/1.0");
+
+        web.addJavascriptInterface(new Bridge(), "AndroidBridge");
+        web.setWebChromeClient(new WebChromeClient());   // enables alert()/confirm()
+        web.setWebViewClient(new WebViewClient() {
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest req) {
+                Uri u = req.getUrl();
+                if ("file".equals(u.getScheme())) return false;
+                if (serverUrl != null && u.getHost() != null && u.getHost().equals(Uri.parse(serverUrl).getHost())) {
+                    return false;
+                }
+                startActivity(new Intent(Intent.ACTION_VIEW, u));   // other links -> browser
+                return true;
+            }
+
+            @Override
+            public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
+                if (!req.isForMainFrame() || req.getUrl().toString().startsWith("file:")) return;
+                if (LOCAL_URL.equals(serverUrl) && brainOn() && localRetries++ < 15) {
+                    ui.postDelayed(() -> loadApp(), 700);    // the brain is still starting up
+                    return;
+                }
+                showSetup("Can't reach the brain at " + hostOf(serverUrl) + " - searching again...");
+            }
+
+            @Override
+            public void onPageFinished(WebView view, String url) {
+                if (url != null && url.startsWith("http")) localRetries = 0;
+            }
+        });
+        web.setDownloadListener((url, userAgent, contentDisposition, mimeType, length) -> {
+            try {
+                String name = URLUtil.guessFileName(url, contentDisposition, mimeType);
+                DownloadManager.Request r = new DownloadManager.Request(Uri.parse(url));
+                r.setMimeType(mimeType);
+                r.setTitle(name);
+                r.setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name);
+                r.setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED);
+                ((DownloadManager) getSystemService(DOWNLOAD_SERVICE)).enqueue(r);
+                toast("Saving " + name + " to Downloads");
+            } catch (Exception e) {
+                toast("Download failed: " + e.getMessage());
+            }
+        });
+
+        loadApp();
+        askBatteryExemption();
+    }
+
+    private boolean brainOn() { return prefs.getBoolean("brain_on", true); }
+
+    /** Ask once to be excluded from battery optimisation, so Android doesn't stop the brain. */
+    private void askBatteryExemption() {
+        if (prefs.getBoolean("asked_battery", false) || android.os.Build.VERSION.SDK_INT < 23) return;
+        prefs.edit().putBoolean("asked_battery", true).apply();
+        try {
+            android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+            if (pm != null && !pm.isIgnoringBatteryOptimizations(getPackageName())) {
+                Intent i = new Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS);
+                i.setData(Uri.parse("package:" + getPackageName()));
+                startActivity(i);
+            }
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void useLocal() {
+        prefs.edit().putBoolean("brain_on", true).putString("server", LOCAL_URL).apply();
+        serverUrl = LOCAL_URL;
+        localRetries = 0;
+        BrainService.start(this);
+        loadApp();
+    }
+
+    private void loadApp() {
+        web.loadUrl(serverUrl);
+    }
+
+    private void showSetup(String message) {
+        String url = SETUP_URL;
+        List<String> q = new ArrayList<>();
+        if (message != null) q.add("msg=" + Uri.encode(message));
+        if (serverUrl != null) q.add("last=" + Uri.encode(serverUrl));
+        q.add("brain=" + (brainOn() ? "1" : "0"));
+        if (!q.isEmpty()) url += "?" + android.text.TextUtils.join("&", q);
+        web.loadUrl(url);
+    }
+
+    private static String hostOf(String url) {
+        if (url == null) return "?";
+        Uri u = Uri.parse(url);
+        return u.getHost() + (u.getPort() > 0 ? ":" + u.getPort() : "");
+    }
+
+    private void toast(String msg) {
+        ui.post(() -> Toast.makeText(this, msg, Toast.LENGTH_SHORT).show());
+    }
+
+    private void js(String code) {
+        ui.post(() -> web.evaluateJavascript(code, null));
+    }
+
+    // ------------------------------------------------------------------ discovery
+    private List<InetAddress> discoveryTargets() {
+        List<InetAddress> out = new ArrayList<>();
+        try {
+            WifiManager wm = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            DhcpInfo d = wm != null ? wm.getDhcpInfo() : null;
+            if (d != null && d.ipAddress != 0) {
+                int mask = d.netmask != 0 ? d.netmask : 0x00FFFFFF;      // little-endian /24 fallback
+                int bcast = (d.ipAddress & mask) | ~mask;
+                byte[] b = {(byte) bcast, (byte) (bcast >> 8), (byte) (bcast >> 16), (byte) (bcast >> 24)};
+                out.add(InetAddress.getByAddress(b));
+                if (d.gateway != 0) {                                     // phone-hotspot case
+                    int g = d.gateway;
+                    out.add(InetAddress.getByAddress(new byte[]{(byte) g, (byte) (g >> 8), (byte) (g >> 16), (byte) (g >> 24)}));
+                }
+            }
+            out.add(InetAddress.getByName("255.255.255.255"));
+            out.add(InetAddress.getByName("127.0.0.1"));                // server running in Termux on this phone
+        } catch (Exception ignored) {
+        }
+        return out;
+    }
+
+    private void discover() {
+        if (discovering) return;
+        discovering = true;
+        new Thread(() -> {
+            String found = null;
+            try (DatagramSocket sock = new DatagramSocket()) {
+                sock.setBroadcast(true);
+                sock.setSoTimeout(700);
+                byte[] query = "AIKC? app".getBytes();
+                List<InetAddress> targets = discoveryTargets();
+                for (int attempt = 0; attempt < 5 && found == null; attempt++) {
+                    for (InetAddress a : targets) {
+                        try {
+                            sock.send(new DatagramPacket(query, query.length, a, DISCOVERY_PORT));
+                        } catch (Exception ignored) {
+                        }
+                    }
+                    long end = System.currentTimeMillis() + 900;
+                    while (found == null && System.currentTimeMillis() < end) {
+                        byte[] buf = new byte[256];
+                        DatagramPacket p = new DatagramPacket(buf, buf.length);
+                        try {
+                            sock.receive(p);
+                        } catch (SocketTimeoutException e) {
+                            break;
+                        }
+                        String msg = new String(p.getData(), 0, p.getLength());
+                        if (msg.startsWith("AIKC!")) {
+                            int http = 5000;
+                            for (String part : msg.split(" ")) {
+                                if (part.startsWith("http=")) {
+                                    try { http = Integer.parseInt(part.substring(5)); } catch (NumberFormatException ignored) { }
+                                }
+                            }
+                            found = "http://" + p.getAddress().getHostAddress() + ":" + http + "/";
+                        }
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            discovering = false;
+            final String f = found;
+            js(f != null ? "window.onFound && onFound('" + f + "')" : "window.onNotFound && onNotFound()");
+        }, "discovery").start();
+    }
+
+    private void connect(String raw) {
+        String url = raw == null ? "" : raw.trim();
+        if (url.isEmpty()) return;
+        if (!url.startsWith("http://") && !url.startsWith("https://")) url = "http://" + url;
+        Uri u = Uri.parse(url);
+        if (u.getPort() < 0) url = u.getScheme() + "://" + u.getHost() + ":5000/";
+        if (!url.endsWith("/")) url += "/";
+        serverUrl = url;
+        prefs.edit().putString("server", url).apply();
+        loadApp();
+    }
+
+    // ------------------------------------------------------------------ JS bridge
+    private class Bridge {
+        @JavascriptInterface public void discover() { MainActivity.this.discover(); }
+
+        @JavascriptInterface public void connect(String url) { ui.post(() -> MainActivity.this.connect(url)); }
+
+        @JavascriptInterface public void changeServer() { ui.post(() -> showSetup(null)); }
+
+        @JavascriptInterface public void useLocal() { ui.post(MainActivity.this::useLocal); }
+
+        @JavascriptInterface public boolean brainOn() { return MainActivity.this.brainOn(); }
+
+        @JavascriptInterface public void setBrain(boolean on) {
+            ui.post(() -> {
+                prefs.edit().putBoolean("brain_on", on).apply();
+                if (on) BrainService.start(MainActivity.this);
+                else BrainService.stop(MainActivity.this);
+                toast(on ? "Phone brain is on" : "Phone brain is off");
+            });
+        }
+
+        @JavascriptInterface public String lastServer() { return serverUrl == null ? "" : serverUrl; }
+
+        @JavascriptInterface public String version() { return "2.0"; }
+
+        @JavascriptInterface public void copy(String text) {
+            ui.post(() -> {
+                ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                if (cm != null) cm.setPrimaryClip(ClipData.newPlainText("AI Keychain", text));
+            });
+        }
+    }
+
+    // ------------------------------------------------------------------ lifecycle
+    @Override
+    public void onBackPressed() {
+        if (web.canGoBack()) web.goBack();
+        else super.onBackPressed();
+    }
+
+    @Override
+    protected void onResume() {
+        super.onResume();
+        web.onResume();
+    }
+
+    @Override
+    protected void onPause() {
+        web.onPause();
+        super.onPause();
+    }
+}

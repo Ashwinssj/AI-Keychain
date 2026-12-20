@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>AI Keychain</title>
+<style>
+  :root { --bg:#0a0e1c; --surface:#121831; --border:#262f57; --text:#e9edff; --muted:#8e99c2; --accent:#4dd7ff; --bad:#ff6b81; --ok:#3ddc97; }
+  * { box-sizing: border-box; }
+  body { margin:0; min-height:100vh; background: radial-gradient(900px 500px at 50% -150px,#18214a 0%,var(--bg) 60%) var(--bg);
+         color:var(--text); font:15px/1.5 system-ui,-apple-system,Roboto,sans-serif; display:flex; flex-direction:column;
+         align-items:center; justify-content:center; padding:24px 20px; text-align:center; }
+  .eyes { display:flex; gap:16px; margin-bottom:22px; }
+  .eyes i { width:52px; height:60px; border-radius:15px; background:var(--accent); box-shadow:0 0 22px rgba(77,215,255,.55);
+            animation: look 3.6s ease-in-out infinite, blink 4s infinite; }
+  @keyframes look { 0%,100%{translate:0 0} 30%{translate:-10px 0} 60%{translate:10px -4px} }
+  @keyframes blink { 0%,93%,100%{transform:scaleY(1)} 96%{transform:scaleY(.08)} }
+  h1 { font-size:22px; margin:0 0 6px; }
+  p { color:var(--muted); margin:0 0 18px; max-width:340px; }
+  .status { display:flex; align-items:center; gap:10px; justify-content:center; min-height:24px; margin-bottom:22px; }
+  .spin { width:18px; height:18px; border-radius:50%; border:2px solid var(--accent); border-top-color:transparent; animation:spin .9s linear infinite; }
+  @keyframes spin { to { transform:rotate(360deg); } }
+  .card { width:100%; max-width:380px; background:var(--surface); border:1px solid var(--border); border-radius:16px; padding:16px; text-align:left; }
+  label { font-size:13px; color:var(--muted); display:block; margin-bottom:6px; }
+  .row { display:flex; gap:8px; }
+  input { flex:1; min-width:0; padding:11px 12px; border-radius:12px; border:1px solid var(--border); background:#0c1126; color:var(--text); font:inherit; outline:none; }
+  input:focus { border-color:var(--accent); }
+  button { padding:11px 16px; border-radius:12px; border:0; font:inherit; font-weight:600; color:#fff; background:linear-gradient(135deg,#39b8ff,#7b6dff); }
+  button.ghost { background:transparent; border:1px solid var(--border); color:var(--text); font-weight:500; width:100%; margin-top:12px; }
+  .msg { color:var(--bad); font-size:13.5px; margin-bottom:14px; min-height:0; }
+  .ok { color:var(--ok); }
+  .tips { font-size:12.5px; color:var(--muted); margin-top:14px; line-height:1.5; }
+</style>
+</head>
+<body>
+  <div class="eyes"><i></i><i></i></div>
+  <h1>AI Keychain</h1>
+  <p>Connects to the phone server that talks to your keychain.</p>
+  <div class="msg" id="msg"></div>
+  <div class="status" id="status"><span class="spin"></span><span>Searching your Wi-Fi for the server…</span></div>
+
+  <div class="card" style="margin-bottom:14px">
+    <button id="local" style="width:100%">Use this phone as the brain</button>
+    <label class="toggle" style="display:flex;align-items:center;gap:10px;margin-top:12px;font-size:13.5px;color:var(--muted)">
+      <input type="checkbox" id="brain" style="flex:none;width:auto"> Keep the phone brain running (the keychain can connect any time)
+    </label>
+  </div>
+
+  <div class="card">
+    <label for="addr">Or use another server (e.g. the laptop)</label>
+    <div class="row">
+      <input id="addr" placeholder="192.168.1.4" inputmode="url" autocomplete="off">
+      <button id="go">Connect</button>
+    </div>
+    <button class="ghost" id="retry">Search again</button>
+    <div class="tips">
+      • Outside: turn on this phone's hotspot (2.4 GHz). The keychain joins it and finds this phone.<br>
+      • Laptop server: run <b>./run_server.sh start</b> there; this phone must be on the same Wi-Fi.
+    </div>
+  </div>
+
+<script>
+  const params = new URLSearchParams(location.search);
+  const $ = (id) => document.getElementById(id);
+  if (params.get("msg")) $("msg").textContent = params.get("msg");
+  $("brain").checked = params.get("brain") !== "0";
+  $("brain").onchange = (e) => window.AndroidBridge && AndroidBridge.setBrain(e.target.checked);
+  $("local").onclick = () => window.AndroidBridge && AndroidBridge.useLocal();
+  const last = params.get("last");
+  if (last) { try { $("addr").value = new URL(last).host; } catch (e) {} }
+
+  function searching() {
+    $("status").innerHTML = '<span class="spin"></span><span>Searching your Wi-Fi for the server…</span>';
+    if (window.AndroidBridge) AndroidBridge.discover();
+    else onNotFound();
+  }
+  window.onFound = (url) => {
+    const host = url.replace(/^https?:\/\//, "").replace(/\/$/, "");
+    $("status").innerHTML = `<span class="ok">✓ Found it at ${host}</span>`;
+    setTimeout(() => AndroidBridge.connect(url), 500);
+  };
+  window.onNotFound = () => {
+    $("status").innerHTML = "<span>No server answered. Is it running?</span>";
+  };
+  $("go").onclick = () => {
+    const v = $("addr").value.trim();
+    if (v && window.AndroidBridge) AndroidBridge.connect(v);
+  };
+  $("addr").addEventListener("keydown", (e) => { if (e.key === "Enter") $("go").click(); });
+  $("retry").onclick = searching;
+  searching();
+</script>
+</body>
+</html>

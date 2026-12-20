@@ -1,0 +1,19 @@
+# --- Secrets and local runtime data (never commit) ---
+phone_server/.env
+phone_server/.env.tmp
+phone_server/data/
+
+# --- Build artifacts (regenerate with android_app/build.sh) ---
+android_app/build/
+android_app/ai-keychain.apk
+android_app/ai-keychain.apk.idsig
+
+# --- Vendored tool binary (download arduino-cli separately) ---
+bin/
+
+# --- Pre-restructure backup archive (contains old secrets) ---
+backup/
+
+# --- Python ---
+__pycache__/
+*.pyc
