@@ -7,7 +7,7 @@
 #pragma once
 #include <Arduino.h>
 
-enum class Screen : uint8_t { BOOT, HOME, INFO, REC, THINKING, REPLY, CHAT, CHAT_REC, SLEEP };
+enum class Screen : uint8_t { BOOT, HOME, INFO, REC, THINKING, REPLY, CHAT, CHAT_REC, SLEEP, MUSIC, CHOICE };
 enum class Icon : uint8_t { NONE, CHECK, CROSS, INFO, MIC, CHAT, WIFI };
 enum class React : uint8_t { Joy, Sad, Confused, Surprised };
 
@@ -32,6 +32,11 @@ void setChatTurns(uint16_t n);
 // Language the brain uses (shown as a tag: "HI", "MR"; empty for English)
 void setLanguage(const char* code);
 
+// Music (now playing on the phone)
+void setMusic(bool active, bool playing, uint32_t posMs, uint32_t durMs, const char* app, const char* title, const char* artist);
+void setMusicMode(bool music);          // shown on the status card
+void musicButton(uint8_t which);        // 0 = prev, 1 = play/pause, 2 = next: flash the icon (and flip play/pause at once)
+
 // Recording widget
 void setRecording(bool chat, bool paused, uint32_t elapsedMs);
 void setLiveText(const char* text);     // words recognised so far (shown while recording)
@@ -51,6 +56,21 @@ uint8_t mood();
 const char* moodName(uint8_t mood);
 void react(React r, uint16_t ms = 1800);
 void setSleeping(bool sleeping);
+
+// Power / screen
+void setPanel(bool on);                 // OLED panel on/off (off = dark, nothing drawn)
+bool panelOn();
+void screenOffEffect();                 // quick old-TV switch-off, then panel off
+void powerOffScreen(const char* title); // message + old-TV switch-off, panel off
+void powerOnSplash();                   // panel on, "Starting..." (while BOOT is still held)
+bool musicPlaying();
+
+// Phone actions
+void notify(const char* app, const char* title, const char* text);   // pop-up card over any screen (6 s)
+bool notifyShowing();
+void dismissNotify();
+void setChoice(const char* kind, uint8_t count, const char* const* names, const char* const* subs, uint32_t timeoutMs);
+void setChoiceIndex(uint8_t i);
 
 const uint8_t* buffer();
 }

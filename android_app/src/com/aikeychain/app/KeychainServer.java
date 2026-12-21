@@ -177,6 +177,7 @@ final class KeychainServer {
         final OutputStream out;
         final String peer, local;
         volatile boolean closed;
+        volatile String bye;                 // the keychain said it is switching off (button / idle / battery)
         // recording state (only touched by this connection's reader thread)
         final ByteArrayOutputStream audio = new ByteArrayOutputStream();
         boolean recording;

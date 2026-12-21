@@ -171,6 +171,13 @@ final class HttpServer {
                 JSONObject reply = brain.appCommand(body, c);
                 return Res.json(200, reply == null ? Brain.obj("ok", true) : reply);
             }
+            case "/api/music": return Res.json(200, brain.musicSnapshot());
+            case "/api/phone": return Res.json(200, brain.phoneSnapshot());
+            case "/api/music/art.jpg": {
+                byte[] a = brain.artJpeg();
+                if (a == null) return Res.json(404, Brain.obj("ok", false, "error", "no album art"));
+                return Res.bytes("image/jpeg", a);
+            }
             case "/api/status": {
                 JSONObject s = brain.snapshot();
                 s.getJSONObject("server").put("addresses", new JSONArray(Brain.addresses()));

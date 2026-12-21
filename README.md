@@ -125,6 +125,96 @@ At home the keychain uses the home Wi-Fi and still talks to the phone brain. The
 stays with whichever one it's connected to. (`phone_server/termux_setup.sh` remains as an
 alternative way to run the Python server on Android, but it isn't needed.)
 
+## Music mode (now playing from the phone)
+
+The keychain can act as a remote and display for whatever music app is playing on the phone
+(Meld, YouTube Music, Spotify, JioSaavn, …).
+
+1. App → Device → **Keychain mode** → **Music**. Or on the keychain: tap **D10** (status card), then
+   **D6**. The same switch goes back to the AI assistant.
+2. The first time, tap **Allow music access** on the Music card. Android calls this "Notification
+   access". The app uses it only to read the now-playing info; it doesn't read your notifications.
+
+On the keychain: **D6** = previous, **D7** = play/pause, **D10** = next, **hold D10** = status card.
+
+How the OLED music screen works:
+- **Cover:** the phone turns the album cover into a 64×64 black-and-white image using Atkinson
+  dithering (the classic 1-bit Mac look), which stays clean on the OLED.
+- **Song change:** a CRT-style scan beam sweeps the new cover in over the old one, and the title and
+  artist type out.
+- **No cover:** a spinning record is shown instead.
+- **Right side:** an LED equaliser (an animation, not the real audio), a segmented progress bar,
+  and elapsed / remaining time that blinks while paused.
+- **Buttons:** the matching icon flashes when you press a button.
+
+Protocol: the phone sends `NP:<playing>|<pos ms>|<dur ms>|<app>|<title>|<artist>` (`NP:` alone =
+nothing playing) and a binary `0x03` + 512-byte cover (`0x03` alone = no cover). The keychain sends
+`MEDIA:PREV|TOGGLE|NEXT` and `MODE:SET:ai|music`.
+
+## Phone actions from AI Chat
+
+Calling:
+- Only people on your **call list** can be called (app → Settings → Phone actions → **+ Add from
+  contacts**, or type a number). An empty list means calling is off.
+- Give each person a **nickname** for how you say it ("Aai, Mummy"). The list is given to the speech
+  recogniser and the AI as hints, so "Chino" resolves to "Chinmay" if he's on your list. Lookup is
+  instant because it never searches the whole contact book.
+- Say **"Call Rahul"**, **"Mummy ko call karo"** or **"आईला फोन लाव"** in AI Chat. Spelling variants
+  work ("Rahool" = Rahul, "Aai" = आई).
+- The keychain shows **CALL? name / number**: **D7** calls, **D6** shows the next match, **D10** cancels.
+  Nothing is dialled before D7, and the card gives up after 25 s.
+- If you type the request in the app instead, the phone's dialer opens with the number filled in.
+
+Notifications:
+- Ask **"Any new messages?"** or **"What did Priya send on WhatsApp?"** for a short summary on screen.
+- **Pop-ups:** new messages, ringing calls and missed calls appear as a card on the keychain. The first
+  button press closes the card. Your own calls in progress don't pop up.
+
+Setup: app → Settings → **Phone actions**.
+1. Tap **Allow calls & contacts** and accept Android's prompt, then add people to the **call list**.
+2. Switch on **AI Chat can read my notifications** and/or **Pop up new notifications**.
+3. Choose which apps can pop up. Messaging and call apps are on by default.
+
+Notifications use the notification access already given for music mode. They are kept in the phone's
+memory only; they go to the AI only when you ask about them.
+
+How it works: the chat prompt lets the AI answer with one line of JSON
+(`{"action":"call","who":"Rahul","alt":[...]}` or `{"action":"notifications","about":"Priya"}`) instead
+of text. In the chat memory the AI sees later, phone turns are kept as that JSON, and "Calling…"
+outcomes are left out. Otherwise it learns to reply "Calling X…" in text and nothing is dialled.
+Protocol additions:
+- `CHOICE:<id>|CALL|<name>~<number>|…`: the keychain answers `CHOICE:<id>:<index>` or `CHOICE:<id>:X`.
+- `NOTIF:<app>|<title>|<text>`
+
+## Power: BOOT button, auto-off and the battery
+
+**Why it used to die and only come back on the cable:** the keychain was always fully on (Wi-Fi, CPU,
+animated screen, mic), so the 600 mAh LiPo ran flat in hours. Small LiPo cells have a protection
+circuit that cuts the output at about 2.5–3.0 V and stays cut until a charger voltage appears. RESET
+and BOOT can't do anything without power; plugging USB in powers the board and releases the cut-off.
+
+The BOOT button on the XIAO (GPIO 9):
+
+| BOOT | What happens |
+|---|---|
+| Tap | screen off. Wi-Fi stays connected, and any button wakes it instantly. |
+| Hold 2 s | power off: old-TV switch-off effect, then Wi-Fi, mic and screen stop and the chip sleeps. During a meeting, the notes are written from what was recorded. |
+| Hold 1 s while off | power on (clean restart). A short bump is ignored. RESET also switches it on. |
+
+Automatic (times in `config.h`):
+- The screen goes dark after **12 min** untouched.
+- It switches off after **30 min** untouched, with a 15 s warning.
+- Neither happens while recording, waiting for an answer, or playing music in music mode.
+
+Limits and upgrades:
+- **"Off" is light sleep, not zero.** The ESP32-C3 can only wake from deep sleep on GPIO 0–5, and BOOT
+  is GPIO 9. Light sleep lasts weeks rather than hours. For a true zero, put a small slide switch in
+  the battery's + wire.
+- **Battery gauge:** solder 2× 220k from BAT+ → A0 → GND and set `PIN_BATTERY` to `A0` in
+  `config.h`. The status card then shows %, and the keychain switches itself off below 3.45 V, before
+  the cell's protection trips (gentler on the battery). This is written but untested until the
+  resistors are fitted.
+
 ## 3. Keychain firmware
 
 Wiring is unchanged:
@@ -175,7 +265,11 @@ on the OLED shows what will happen.
 | **Writing notes / thinking** | — | — | cancel |
 | **Notes summary** | record another meeting | — | tap: next page · hold: close |
 | **AI Chat** | new topic | hold to talk, release to send | tap: next page · hold: exit |
-| **Status / sleep** | any button → eyes | | |
+| **Music (music mode)** | previous track | play / pause | tap: next track · hold: status card |
+| **Status card** | switch AI assistant ↔ music mode | switch Wi-Fi (Automatic → each saved network) | back |
+| **Sleep** | any button → wake | | |
+| **Call card (CALL?)** | next match | call | cancel |
+| **Any screen: BOOT** | tap: screen off / on · hold 2 s: power off · hold 1 s when off: power on | | |
 
 Moods: Neutral, Happy, Curious, Annoyed, Sad, Sleepy.
 

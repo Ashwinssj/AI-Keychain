@@ -6,6 +6,7 @@
 #include "config.h"
 #include "net.h"
 #include "perf.h"
+#include "power.h"
 #include "ui.h"
 
 namespace {
@@ -14,6 +15,13 @@ Button bTalk(PIN_BTN_TALK, "D6");
 Button bSave(PIN_BTN_SAVE, "D7");
 Button bNext(PIN_BTN_NEXT, "D10");
 Button* const kButtons[] = {&bTalk, &bSave, &bNext};
+Button bPower(PIN_BTN_POWER, "BOOT");    // tap = screen off/on, hold = power off (handled on its own)
+bool gBootWoke = false;                  // this BOOT press only woke the screen
+bool gOffWarned = false;                 // "turning off soon" shown
+uint8_t gLowBattery = 0;                 // consecutive low readings
+int gChoiceId = -1;                      // call card from AI Chat waiting for D7 / D10
+uint8_t gChoiceN = 0, gChoiceIdx = 0;
+constexpr uint32_t CHOICE_MS = 25000;
 
 uint32_t gNow = 0;
 uint32_t gLastInput = 0;       // last button press or incoming reply
@@ -23,6 +31,8 @@ uint32_t gMoodRepeatAt = 0;
 uint32_t gLastBattery = 0;
 Screen gOrigin = Screen::HOME; // where THINKING returns to
 bool gRecChat = false;
+bool gMusicMode = false;       // "music": the now-playing screen is home; buttons control the phone's music
+String gMusicTitleSeen;
 bool gLinkWait = false;        // meeting in progress but the phone link dropped
 uint32_t gLinkLostAt = 0;
 uint32_t gThinkTimeout = REPLY_TIMEOUT_MS;
@@ -43,6 +53,7 @@ uint32_t gPressAtUs = 0;
 
 void go(Screen s) {
   if (UI::screen() == Screen::SLEEP && s != Screen::SLEEP) UI::setSleeping(false);
+  if (s == Screen::REPLY || s == Screen::CHAT || s == Screen::CHOICE) UI::setPanel(true);   // an answer arrived: show it
   if (gPressAtUs) {
     Net::status().btnMs = (micros() - gPressAtUs) / 1000.0f;
     Serial.printf("[perf] button -> screen change %.1f ms\n", Net::status().btnMs);
@@ -55,6 +66,8 @@ void go(Screen s) {
   }
 }
 
+Screen homeScreen() { return gMusicMode ? Screen::MUSIC : Screen::HOME; }
+
 void ignoreAll() {
   for (Button* b : kButtons) b->ignoreUntilRelease();
 }
@@ -64,6 +77,47 @@ bool requireLink() {
   UI::toast(Net::wifiUp() ? "Phone server offline" : "No Wi-Fi", Icon::WIFI, 1800);
   UI::react(React::Sad, 1500);
   return false;
+}
+
+// --------------------------------------------------------------------------
+// Power
+// --------------------------------------------------------------------------
+void powerOff(const char* why, const char* title) {
+  Screen s = UI::screen();
+  if (s == Screen::REC)                        // a meeting: let the phone write notes from what it has
+    Net::sendText(Audio::streamedMs() >= MIN_MEETING_MS ? "REC:END" : "REC:CANCEL");
+  else if (s == Screen::CHAT_REC)
+    Net::sendText("REC:CANCEL");
+  Audio::stop();
+  evt("power off (%s)", why);
+  Power::off(why, title);
+}
+
+void screenOff() {
+  evt("screen off");
+  UI::screenOffEffect();
+}
+
+void handlePower() {
+  if (bPower.pressed()) {
+    gLastInput = gNow;
+    evt("btn BOOT down");
+    if (!UI::panelOn()) {                      // dark screen: this press just wakes it
+      UI::setPanel(true);
+      gBootWoke = true;
+      if (UI::screen() == Screen::SLEEP) go(homeScreen());
+    }
+  }
+  if (bPower.isDown()) {
+    uint32_t h = bPower.heldFor(gNow);
+    if (h >= POWER_OFF_HOLD_MS) powerOff("button", "Powering off");
+    if (h >= HOLD_HINT_MS) UI::setHold("power off", h, POWER_OFF_HOLD_MS);
+  }
+  if (bPower.released()) {
+    evt("btn BOOT up %lums", (unsigned long)bPower.heldMs());
+    if (!gBootWoke && bPower.heldMs() < LONG_PRESS_MS) screenOff();
+    gBootWoke = false;
+  }
 }
 
 // --------------------------------------------------------------------------
@@ -138,12 +192,23 @@ void handleButtons() {
   }
   if (any) gLastInput = gNow;
   UI::clearHold();
+  if (any && !UI::panelOn()) {
+    UI::setPanel(true);
+    ignoreAll();
+    if (UI::screen() == Screen::SLEEP) go(homeScreen());
+    return;
+  }
+  if (any && UI::notifyShowing() && UI::screen() != Screen::CHOICE) {   // first press just closes the pop-up
+    UI::dismissNotify();
+    ignoreAll();
+    return;
+  }
 
   switch (UI::screen()) {
     case Screen::SLEEP:
       if (any) {
         ignoreAll();
-        go(Screen::HOME);
+        go(homeScreen());
         UI::react(React::Surprised, 900);
       }
       break;
@@ -168,8 +233,52 @@ void handleButtons() {
       }
       break;
 
+    case Screen::MUSIC:
+      if (bTalk.tapped()) {
+        Net::sendText("MEDIA:PREV");
+        UI::musicButton(0);
+      } else if (bSave.tapped()) {
+        Net::sendText("MEDIA:TOGGLE");
+        UI::musicButton(1);
+      } else if (bNext.tapped()) {
+        Net::sendText("MEDIA:NEXT");
+        UI::musicButton(2);
+      } else if (bNext.longReached()) {
+        bNext.ignoreUntilRelease();
+        go(Screen::INFO);
+      } else if (bNext.isDown()) {
+        holdHint(bNext, "status");
+      }
+      break;
+
+    case Screen::CHOICE:
+      if (bSave.tapped()) {                     // D7: call
+        Net::sendText(("CHOICE:" + String(gChoiceId) + ":" + String(gChoiceIdx)).c_str());
+        evt("call confirmed (%u)", (unsigned)gChoiceIdx);
+        gChoiceId = -1;
+        UI::toast("Calling...", Icon::CHECK, 1500);
+        go(Screen::CHAT);
+      } else if (bTalk.tapped() && gChoiceN > 1) {   // D6: next match
+        gChoiceIdx = (gChoiceIdx + 1) % gChoiceN;
+        UI::setChoiceIndex(gChoiceIdx);
+      } else if (bNext.tapped()) {               // D10: cancel
+        Net::sendText(("CHOICE:" + String(gChoiceId) + ":X").c_str());
+        gChoiceId = -1;
+        UI::toast("Cancelled", Icon::CROSS, 1200);
+        go(Screen::CHAT);
+      }
+      break;
+
     case Screen::INFO:
-      if (bSave.pressed()) {                       // D7 on the status card: switch Wi-Fi
+      if (bTalk.pressed()) {                       // D6 on the status card: AI assistant <-> music player
+        bTalk.ignoreUntilRelease();
+        gMusicMode = !gMusicMode;
+        UI::setMusicMode(gMusicMode);
+        Net::sendText(gMusicMode ? "MODE:SET:music" : "MODE:SET:ai");
+        UI::toast(gMusicMode ? "Music mode" : "AI assistant", Icon::INFO, 1300);
+        evt("mode %s", gMusicMode ? "music" : "ai");
+        go(homeScreen());
+      } else if (bSave.pressed()) {                       // D7 on the status card: switch Wi-Fi
         bSave.ignoreUntilRelease();
         String next = Net::nextChoice();
         Net::useNetwork(next);
@@ -177,9 +286,9 @@ void handleButtons() {
         evt("wifi choice %s", next.length() ? next.c_str() : "Auto");
       } else if (any) {
         ignoreAll();
-        go(Screen::HOME);
+        go(homeScreen());
       } else if (gNow - gScreenAt > INFO_SHOW_MS + 6000) {
-        go(Screen::HOME);
+        go(homeScreen());
       }
       break;
 
@@ -234,7 +343,7 @@ void handleButtons() {
         bNext.ignoreUntilRelease();
         Net::sendText("CLEAR");
         UI::clearReply();
-        go(Screen::HOME);
+        go(homeScreen());
       } else if (bNext.isDown()) {
         holdHint(bNext, "close");
       }
@@ -253,7 +362,7 @@ void handleButtons() {
         }
       } else if (bNext.longReached()) {
         bNext.ignoreUntilRelease();
-        go(Screen::HOME);
+        go(homeScreen());
       } else if (bNext.isDown()) {
         holdHint(bNext, "exit");
       }
@@ -268,6 +377,26 @@ void handleButtons() {
 // Timers
 // --------------------------------------------------------------------------
 void handleTimers() {
+  if (UI::screen() == Screen::CHOICE && gNow - gScreenAt > CHOICE_MS) {
+    Net::sendText(("CHOICE:" + String(gChoiceId) + ":X").c_str());
+    gChoiceId = -1;
+    UI::toast("No call made", Icon::CROSS, 1500);
+    go(Screen::CHAT);
+  }
+  // Untouched for a while: dark screen, later switch off. Never mid-meeting, while waiting for an
+  // answer, or while the music screen is showing a song that is playing.
+  Screen sc = UI::screen();
+  bool busy = sc == Screen::REC || sc == Screen::CHAT_REC || sc == Screen::THINKING || gLinkWait ||
+              (gMusicMode && UI::musicPlaying());
+  uint32_t idle = gNow - gLastInput;
+  if (busy || idle < AUTO_OFF_MS - 15000) gOffWarned = false;
+  if (!busy && !gOffWarned && UI::panelOn() && idle > PANEL_OFF_MS) screenOff();
+  if (!busy && !gOffWarned && idle > AUTO_OFF_MS - 15000) {
+    gOffWarned = true;
+    UI::setPanel(true);
+    UI::toast("Turning off soon tap to stay on", Icon::INFO, 15000);
+  }
+  if (!busy && idle > AUTO_OFF_MS) powerOff("idle", "Unused - off");
   Screen s = UI::screen();
   if (s == Screen::REC || s == Screen::CHAT_REC) {
     UI::setRecording(gRecChat, Audio::paused(), Audio::streamedMs());
@@ -279,7 +408,7 @@ void handleTimers() {
       gLinkWait = false;
       Audio::stop();
       UI::toast("Link lost - notes saved so far", Icon::WIFI, 3000);
-      go(Screen::HOME);
+      go(homeScreen());
     }
   }
   if (s == Screen::THINKING && gNow - gThinkAt > gThinkTimeout) {
@@ -288,7 +417,7 @@ void handleTimers() {
     UI::react(React::Sad, 2000);
     go(gOrigin);
   }
-  if ((s == Screen::REPLY || s == Screen::CHAT) && gNow - gLastInput > SCREEN_IDLE_MS) go(Screen::HOME);
+  if ((s == Screen::REPLY || s == Screen::CHAT) && gNow - gLastInput > SCREEN_IDLE_MS) go(homeScreen());
   if (s == Screen::HOME && gNow - gLastInput > SLEEP_AFTER_MS) {
     UI::setSleeping(true);
     go(Screen::SLEEP);
@@ -298,7 +427,12 @@ void handleTimers() {
   if (gNow - gLastBattery > 10000 || gLastBattery == 0) {
     gLastBattery = gNow;
 #if PIN_BATTERY >= 0
-    float v = analogReadMilliVolts(PIN_BATTERY) * BATTERY_DIVIDER / 1000.0f;
+    uint32_t mv = 0;
+    for (int i = 0; i < 8; i++) mv += analogReadMilliVolts(PIN_BATTERY);
+    float v = mv / 8 * BATTERY_DIVIDER / 1000.0f;
+    // Protect the cell: switch off before it is drained to the cut-off (> 2.5 V = a real reading).
+    gLowBattery = (v > 2.5f && v < LOW_BATTERY_V) ? gLowBattery + 1 : 0;
+    if (gLowBattery >= 3) powerOff("battery", "Battery low");
     // LiPo: 3.30 V = 0 %, 4.15 V = 100 % (roughly linear in the useful range)
     int pct = (int)((v - 3.30f) / (4.15f - 3.30f) * 100.0f);
     Net::status().batteryV = v;
@@ -320,7 +454,7 @@ bool busyRecording() {
 }
 bool idleScreen() {
   Screen s = UI::screen();
-  return s == Screen::HOME || s == Screen::CHAT || s == Screen::REPLY || s == Screen::INFO || s == Screen::SLEEP;
+  return s == Screen::HOME || s == Screen::MUSIC || s == Screen::CHAT || s == Screen::REPLY || s == Screen::INFO || s == Screen::SLEEP;
 }
 
 void showChatReply(const String& text) {
@@ -333,7 +467,7 @@ void showChatReply(const String& text) {
 void remoteButton(const String& spec) {   // "D6:down"
   int c = spec.indexOf(':');
   String name = spec.substring(0, c), act = spec.substring(c + 1);
-  Button* b = name == "D6" ? &bTalk : name == "D7" ? &bSave : name == "D10" ? &bNext : nullptr;
+  Button* b = name == "D6" ? &bTalk : name == "D7" ? &bSave : name == "D10" ? &bNext : name == "BOOT" ? &bPower : nullptr;
   if (!b) return;
   if (act == "down") b->virtualDown();
   else if (act == "up") b->virtualUp();
@@ -367,7 +501,7 @@ void onServer(const String& m) {
     if (busyRecording() || UI::screen() == Screen::THINKING) {
       UI::toast("Connection lost", Icon::WIFI, 2000);
       UI::react(React::Sad, 1500);
-      go(Screen::HOME);
+      go(homeScreen());
     }
   } else if (m == "@FOUND") {
     UI::toast("Found the phone", Icon::WIFI, 1300);
@@ -382,6 +516,35 @@ void onServer(const String& m) {
   } else if (m.startsWith("@WIFI:SWITCH ")) {
     String t = "No brain on " + m.substring(13) + " - trying others";
     UI::toast(t.c_str(), Icon::WIFI, 2200);
+  } else if (m.startsWith("MODE:")) {
+    bool music = m.substring(5) == "music";
+    if (music != gMusicMode) {
+      gMusicMode = music;
+      UI::setMusicMode(music);
+      Screen sc = UI::screen();
+      if (sc == Screen::HOME || sc == Screen::MUSIC || sc == Screen::SLEEP || sc == Screen::INFO) go(homeScreen());
+      UI::toast(music ? "Music mode" : "AI assistant", Icon::INFO, 1300);
+    }
+  } else if (m.startsWith("NP:")) {
+    // NP:<playing>|<pos>|<dur>|<app>|<title>|<artist>   (NP: alone = nothing playing)
+    String body = m.substring(3);
+    if (!body.length()) { UI::setMusic(false, false, 0, 0, "", "", ""); gMusicTitleSeen = ""; return; }
+    String f[6];
+    int start = 0;
+    for (int i = 0; i < 6; i++) {
+      int bar = i < 5 ? body.indexOf('|', start) : -1;
+      f[i] = bar < 0 ? body.substring(start) : body.substring(start, bar);
+      start = bar < 0 ? body.length() : bar + 1;
+    }
+    UI::setMusic(true, f[0] == "1", f[1].toInt(), f[2].toInt(), f[3].c_str(), f[4].c_str(), f[5].c_str());
+    if (f[4] != gMusicTitleSeen) {               // a new song: a small note on the eyes in AI mode
+      bool first = gMusicTitleSeen.length() == 0;
+      gMusicTitleSeen = f[4];
+      if (!first && !gMusicMode && f[0] == "1" && UI::screen() == Screen::HOME) {
+        String t = "Now: " + f[4];
+        UI::toast(t.c_str(), Icon::INFO, 2500);
+      }
+    }
   } else if (m.startsWith("LANG:")) {
     UI::setLanguage(m.c_str() + 5);
   } else if (m.startsWith("@WIFI:USE ")) {
@@ -414,6 +577,44 @@ void onServer(const String& m) {
     if (busyRecording()) return;
     gLastInput = gNow;
     showChatReply(m.substring(11));
+  } else if (m.startsWith("NOTIF:")) {
+    // NOTIF:<app>|<title>|<text>
+    String b = m.substring(6);
+    int p1 = b.indexOf('|'), p2 = p1 < 0 ? -1 : b.indexOf('|', p1 + 1);
+    if (p1 < 0 || p2 < 0) return;
+    UI::setPanel(true);
+    UI::notify(b.substring(0, p1).c_str(), b.substring(p1 + 1, p2).c_str(), b.substring(p2 + 1).c_str());
+    evt("notification shown");
+  } else if (m.startsWith("CHOICE:")) {
+    // CHOICE:<id>|<kind>|<name>~<sub>|<name>~<sub>...   (from AI Chat: "call Rahul")
+    if (busyRecording()) return;
+    String b = m.substring(7);
+    int bar = b.indexOf('|');
+    if (bar < 0) return;
+    gChoiceId = b.substring(0, bar).toInt();
+    b = b.substring(bar + 1);
+    bar = b.indexOf('|');
+    String kind = bar < 0 ? b : b.substring(0, bar);
+    String names[4], subs[4];
+    uint8_t n = 0;
+    while (bar >= 0 && n < 4) {
+      int next = b.indexOf('|', bar + 1);
+      String opt = next < 0 ? b.substring(bar + 1) : b.substring(bar + 1, next);
+      int t = opt.indexOf('~');
+      names[n] = t < 0 ? opt : opt.substring(0, t);
+      subs[n] = t < 0 ? "" : opt.substring(t + 1);
+      n++;
+      bar = next;
+    }
+    if (!n) return;
+    const char* np[4];
+    const char* sp[4];
+    for (uint8_t i = 0; i < n; i++) { np[i] = names[i].c_str(); sp[i] = subs[i].c_str(); }
+    gChoiceN = n;
+    gChoiceIdx = 0;
+    UI::setChoice(kind.c_str(), n, np, sp, CHOICE_MS);
+    gLastInput = gNow;
+    go(Screen::CHOICE);
   } else if (m.startsWith("PUSH:CHAT:")) {
     if (!idleScreen()) return;
     gLastInput = gNow;
@@ -439,7 +640,7 @@ void onServer(const String& m) {
   } else if (m.startsWith("BTN:")) {
     remoteButton(m.substring(4));
   } else if (m.startsWith("MOOD:")) {
-    if (UI::screen() == Screen::SLEEP) go(Screen::HOME);
+    if (UI::screen() == Screen::SLEEP) go(homeScreen());
     UI::setMood(m.substring(5).toInt(), UI::screen() == Screen::HOME);
     gLastInput = gNow;
   }
@@ -452,17 +653,20 @@ namespace App {
 
 void begin() {
   for (Button* b : kButtons) b->begin();
+  bPower.begin();
   gNow = millis();
   gLastInput = gNow;
-  go(Screen::HOME);
+  go(homeScreen());
 }
 
 void loop(uint32_t now) {
   gNow = now;
   for (Button* b : kButtons) b->update(now);
+  bPower.update(now);
   String msg;
   for (int i = 0; i < 6 && Net::poll(msg); i++) onServer(msg);
   handleButtons();
+  handlePower();
   handleTimers();
 }
 
@@ -487,7 +691,10 @@ void serialCommand(const String& raw) {
                      "  RESCAN                 rejoin the strongest saved network\n"
                      "  WIFI-USE <ssid>        stick to this network (WIFI-USE alone = automatic)\n"
                      "  SERVER <ip>            save phone server IP and reconnect\n"
+                     "  POWEROFF               switch off (hold BOOT 1 s to switch on)\n"
                      "  REBOOT"));
+  } else if (up == "POWEROFF") {
+    powerOff("console", "Powering off");
   } else if (up == "STATUS") {
     Serial.printf("[status] fw %s screen %s mood %s\n", FW_VERSION, UI::screenName(), UI::moodName(UI::mood()));
     Serial.printf("[status] wifi %s (%s) rssi %d ip %s\n", Net::wifiUp() ? "up" : "down", Net::wifiSsid().c_str(),

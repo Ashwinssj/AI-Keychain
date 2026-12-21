@@ -43,6 +43,10 @@ volatile bool gRescan = false;
 volatile bool gReconnectWs = false;
 volatile bool gNetsDirty = false;      // tell the server our network list
 
+volatile bool gHalt = false, gHalted = false;   // power off requested / done
+uint8_t gArt[512];
+volatile uint32_t gArtVersion = 0;
+volatile bool gArtOn = false;                  // false = current song has no cover -> draw the note icon
 uint8_t gFrame[1025];
 volatile bool gFramePending = false;
 uint32_t gLastFrameMs = 0;
@@ -314,6 +318,16 @@ void onWsEvent(WStype_t type, uint8_t* payload, size_t length) {
       }
       if (!gDownSince) gDownSince = millis();
       break;
+    case WStype_BIN:
+      if (length == 513 && payload[0] == 0x03) {    // 64x64 album art from the phone
+        memcpy(gArt, payload + 1, 512);
+        gArtOn = true;
+        gArtVersion++;
+      } else if (length == 1 && payload[0] == 0x03) { // this song has no cover
+        gArtOn = false;
+        gArtVersion++;
+      }
+      break;
     case WStype_TEXT:
       if (length >= 8 && memcmp(payload, "MIRROR:", 7) == 0) {
         gMirror = payload[7] == '1';
@@ -386,6 +400,19 @@ void netTask(void*) {
 
   for (;;) {
     uint32_t now = millis();
+    if (gHalt) {                               // power off: last words, then radio off for good
+      for (int i = 0; i < 28 && xQueueReceive(outQ, &msg, 0) == pdTRUE; i++)
+        if (gLink && msg.kind == 2) ws.sendTXT((char*)msg.data, msg.len);
+      if (gLink) { ws.loop(); vTaskDelay(pdMS_TO_TICKS(80)); }
+      gExpectDisconnect = true;
+      ws.disconnect();
+      udp.stop();
+      WiFi.disconnect(true);
+      WiFi.mode(WIFI_OFF);
+      gLink = false;
+      gHalted = true;
+      for (;;) vTaskDelay(portMAX_DELAY);
+    }
     if (gRescan) {
       gRescan = false;
       ws.disconnect();
@@ -516,6 +543,15 @@ bool sendText(const char* text) {
   return xQueueSend(outQ, &m, pdMS_TO_TICKS(20)) == pdTRUE;
 }
 
+void shutdown(const char* reason) {
+  char bye[40];
+  snprintf(bye, sizeof(bye), "BYE:%s", reason);
+  sendText(bye);
+  gHalt = true;
+  uint32_t t0 = millis();
+  while (!gHalted && millis() - t0 < 2500) delay(10);
+}
+
 bool sendAudio(const int16_t* pcm, size_t samples) {
   if (!gLink) return false;
   static OutMsg m;   // only called from the mic task
@@ -586,6 +622,10 @@ String networkList() {
 }
 
 void rescan() { gRescan = true; }
+
+const uint8_t* musicArt() { return gArt; }
+uint32_t musicArtVersion() { return gArtVersion; }
+bool musicHasArt() { return gArtOn; }
 
 void useNetwork(const String& ssid) {
   xSemaphoreTake(gLock, portMAX_DELAY);

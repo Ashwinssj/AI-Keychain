@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/static/icon-192.png">
   <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-  <link rel="stylesheet" href="/static/app.css?v=13">
+  <link rel="stylesheet" href="/static/app.css?v=18">
 </head>
 <body>
   <header class="topbar">
@@ -28,6 +28,36 @@
   <main id="main">
     <!-- ============================ DEVICE ============================ -->
     <section class="view active" id="view-device" aria-label="Device">
+      <div class="card mode-card" id="modeCard" hidden>
+        <div class="card-head"><h2>Keychain mode</h2><span class="hint" id="modeHint"></span></div>
+        <div class="seg wide big" id="modeSeg">
+          <button data-mode="ai"><span>🤖</span> AI assistant</button>
+          <button data-mode="music"><span>🎵</span> Music</button>
+        </div>
+      </div>
+
+      <div class="card music-card" id="musicCard" hidden>
+        <div class="music">
+          <div class="art" id="musicArt"><span>♪</span></div>
+          <div class="meta">
+            <p class="app" id="musicApp">Music</p>
+            <p class="title" id="musicTitle">Nothing playing</p>
+            <p class="artist" id="musicArtist">Play a song on this phone</p>
+          </div>
+        </div>
+        <div class="progress"><div id="musicBar"></div></div>
+        <div class="times"><span id="musicPos">0:00</span><span id="musicDur">0:00</span></div>
+        <div class="controls">
+          <button class="ctl" data-media="prev" aria-label="Previous">⏮</button>
+          <button class="ctl main" data-media="toggle" id="musicToggle" aria-label="Play or pause">▶</button>
+          <button class="ctl" data-media="next" aria-label="Next">⏭</button>
+        </div>
+        <div class="music-access" id="musicAccess" hidden>
+          <p class="hint">To show and control your music, AI Keychain needs <b>Notification access</b> (Android uses it to share the "now playing" info). Notifications themselves are only used if you switch on <b>Phone actions</b> in Settings.</p>
+          <button class="btn primary" id="musicAllow">Allow music access</button>
+        </div>
+      </div>
+
       <div class="card oled-card">
         <div class="oled-frame">
           <canvas id="oled" width="128" height="64" aria-label="Live OLED mirror"></canvas>
@@ -174,6 +204,29 @@
           <button class="btn primary" type="submit">Add to keychain</button>
         </form>
       </div>
+      <div class="card" id="phoneCard" hidden>
+        <div class="card-head"><h2>Phone actions</h2><span class="hint">from AI Chat</span></div>
+        <p class="hint">Say <b>"Call Rahul"</b> or <b>"Aaila phone lav"</b> in AI Chat. Only people on your <b>call list</b> can be
+          called. The keychain shows who it found: <b>D7</b> calls, <b>D6</b> next match, <b>D10</b> cancels. Nothing is dialled until you press D7.</p>
+        <div class="phone-row"><span id="callState">Calls: not allowed</span><button class="btn primary" id="allowCalls">Allow calls &amp; contacts</button></div>
+        <h3 class="sub-h">Call list</h3>
+        <p class="hint">Add a <b>nickname</b> for how you say it (e.g. <i>Aai, Mummy</i> for your mother). The names are also given to
+          the speech recogniser so they're heard correctly.</p>
+        <div class="call-suggest" id="callSuggest" hidden></div>
+        <ul class="call-list" id="callList"></ul>
+        <div class="phone-row"><button class="btn primary" id="pickContact">+ Add from contacts</button></div>
+        <form id="callForm" class="wifi-form">
+          <input id="callName" placeholder="Name" autocomplete="off" maxlength="40">
+          <input id="callNumber" type="tel" placeholder="Phone number" autocomplete="off" maxlength="20">
+          <input id="callNick" placeholder="Nickname (optional): Aai, Mummy" autocomplete="off" maxlength="60">
+          <button class="btn" type="submit">Add number</button>
+        </form>
+        <label class="switch phone-switch"><input type="checkbox" id="notifRead"><span></span>AI Chat can read my notifications <small>("any new messages?")</small></label>
+        <label class="switch phone-switch"><input type="checkbox" id="notifPopups"><span></span>Pop up new notifications on the keychain</label>
+        <p class="hint" id="notifNote">Uses the notification access you gave for music. Notifications stay in the phone's memory only. When you
+          ask AI Chat about them, the recent ones are sent to the AI to write the answer.</p>
+        <div id="notifApps" class="notif-apps"></div>
+      </div>
       <div class="card" id="langCard" hidden>
         <div class="card-head"><h2>Language</h2></div>
         <p class="hint">Speak to the keychain in English, Hindi or Marathi. <b>Auto</b> answers in the language you used. Replies and notes are shown on screen only (the keychain shows them in Latin letters); nothing is ever played aloud.</p>
@@ -221,6 +274,6 @@
   </nav>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=13" defer></script>
+  <script src="/static/app.js?v=18" defer></script>
 </body>
 </html>

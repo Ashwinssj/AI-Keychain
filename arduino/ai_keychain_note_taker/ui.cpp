@@ -58,6 +58,11 @@ static float gScrollPx = 0;
 static uint16_t gTurns = 0;
 static constexpr int COLS = 20, LINES_PER_PAGE = 6, LINE_H = 9, BODY_Y = 11;
 
+// music
+static bool gMusicActive = false, gMusicPlaying = false, gMusicModeUi = false;
+static uint32_t gMusicPos = 0, gMusicDur = 0, gMusicAt = 0, gMusicTitleAt = 0;
+static char gMusicApp[18] = "", gMusicTitle[64] = "", gMusicArtist[64] = "";
+
 // language tag ("" = English)
 static char gLang[4] = "";
 
@@ -73,6 +78,19 @@ static char gStage[24] = "Thinking";
 static char gHeard[220] = "";
 static uint32_t gHeardAt = 0, gLastGaze = 0;
 static bool gGazeLeft = false;
+
+// panel power
+static bool gPanelOff = false;
+
+// phone actions: notification pop-up + call confirmation
+static char gNotifApp[16] = "", gNotifTitle[42] = "", gNotifText[124] = "";
+static uint32_t gNotifAt = 0;
+static bool gNotifOn = false;
+static constexpr uint32_t NOTIF_MS = 6000;
+static char gChoiceKind[8] = "";
+static char gChoiceName[4][42], gChoiceSub[4][32];
+static uint8_t gChoiceN = 0, gChoiceIdx = 0;
+static uint32_t gChoiceAt = 0, gChoiceMs = 1;
 
 // overlays
 static char gToast[48] = "";
@@ -326,10 +344,53 @@ static void drawHold() {
   oled.print(buf);
 }
 
+// Notification pop-up: drops in from the top like an old pager, flashes once, stays 6 s.
+static void drawNotify() {
+  if (!gNotifOn) return;
+  uint32_t age = gNow - gNotifAt;
+  if (age > NOTIF_MS) { gNotifOn = false; return; }
+  const int H = 42;
+  int y0 = age < 160 ? -H + (int)(age * H / 160) : 0;               // slide down
+  if (age > NOTIF_MS - 160) y0 = -(int)((age - (NOTIF_MS - 160)) * H / 160);   // and back up
+  oled.fillRect(0, y0, 128, H + 1, BLACK);
+  oled.drawFastHLine(0, y0 + H, 128, WHITE);
+  // header: app name + an envelope (or a handset for calls)
+  oled.fillRect(0, y0, 128, 10, WHITE);
+  char app[16];
+  int n = 0;
+  for (; gNotifApp[n] && n < 15; n++) app[n] = toupper((unsigned char)gNotifApp[n]);
+  app[n] = 0;
+  bool call = !strcmp(gNotifApp, "Call");
+  text(2, y0 + 1, call ? "INCOMING CALL" : app, BLACK);
+  if (call) {
+    oled.fillRoundRect(115, y0 + 2, 3, 6, 1, BLACK);
+    oled.fillRoundRect(122, y0 + 2, 3, 6, 1, BLACK);
+    oled.drawFastHLine(116, y0 + 2, 8, BLACK);
+  } else {
+    oled.drawRect(114, y0 + 2, 12, 7, BLACK);
+    oled.drawLine(114, y0 + 2, 119, y0 + 6, BLACK);
+    oled.drawLine(125, y0 + 2, 120, y0 + 6, BLACK);
+  }
+  // sender, then the message on two lines
+  char line[22];
+  snprintf(line, sizeof(line), "%.21s", gNotifTitle);
+  text(0, y0 + 13, line);
+  int len = strlen(gNotifText);
+  for (int r = 0; r < 2; r++) {
+    int start = r * 21;
+    if (start >= len) break;
+    snprintf(line, sizeof(line), "%.21s", gNotifText + start);
+    if (r == 1 && len > 42) { line[18] = line[19] = line[20] = '.'; line[21] = 0; }
+    text(0, y0 + 23 + r * 9, line);
+  }
+  if (age < 220 && (age / 70) % 2 == 0) oled.fillRect(0, y0 + 10, 128, H - 10, INVERT);   // a "ding" flash
+}
+
 static void drawOverlays() {
   if (isEyeScreen(gScreen)) drawCaption();
   drawHold();
   drawToast();
+  drawNotify();
 }
 
 // ---------------------------------------------------------------------------
@@ -509,9 +570,283 @@ static void drawInfo() {
   if (st.batteryPct >= 0) snprintf(buf, sizeof(buf), "%d%%  %.2fV", st.batteryPct, st.batteryV);
   else snprintf(buf, sizeof(buf), "no battery sensor");
   text(20, 44, buf);
-  // hint: D7 switches Wi-Fi from here
+  // hints: D6 switches the keychain mode, D7 switches Wi-Fi
   oled.fillRect(0, 54, 128, 10, WHITE);
-  centerText(55, "D7: switch Wi-Fi", BLACK);
+  centerText(55, gMusicModeUi ? "D6:AI mode D7:WiFi" : "D6:Music D7:WiFi", BLACK);
+}
+
+// Text that scrolls when it doesn't fit (width in characters).
+static void marquee(int x, int y, int cols, const char* s, uint32_t since) {
+  int len = strlen(s);
+  char line[24];
+  if (len <= cols) { text(x, y, s); return; }
+  int span = len + 4;
+  uint32_t t = gNow - since;
+  int off = t < 1500 ? 0 : ((t - 1500) / 220) % span;          // pause at the start, then scroll
+  for (int i = 0; i < cols; i++) { int k = (off + i) % span; line[i] = k < len ? s[k] : ' '; }
+  line[cols] = 0;
+  text(x, y, line);
+}
+
+// ---------------------------------------------------------------------------
+// Music player - retro hi-fi look.
+//   left  : 64x64 cover (Atkinson-dithered on the phone), revealed by a CRT
+//           scan beam on every song change; a spinning record when there is no cover
+//   right : app + state bar, typewriter title/artist, LED equaliser with peak
+//           hold, segmented progress, tape-counter times (blink when paused),
+//           pixel-exact transport icons that flash when their button is pressed
+// ---------------------------------------------------------------------------
+static uint8_t gArtNow[512], gArtOld[512];
+static bool gArtNowOn = false, gArtOldOn = false;
+static uint32_t gArtSeen = 0, gArtChangeAt = 0;
+static uint8_t gEqLvl[10], gEqPeak[10];
+static uint32_t gEqAt = 0, gPeakAt = 0;
+static float gVinylAngle = 0;
+static uint32_t gVinylAt = 0;
+static uint32_t gBtnFlashAt = 0;
+static uint8_t gBtnFlash = 255;
+static constexpr int MX = 67;                // right panel x (10 columns of 6 px)
+static constexpr uint32_t WIPE_MS = 480, TYPE_MS = 32;
+
+static void syncArt() {
+  uint32_t v = Net::musicArtVersion();
+  if (v == gArtSeen) return;
+  bool first = gArtSeen == 0;
+  gArtSeen = v;
+  memcpy(gArtOld, gArtNow, sizeof(gArtNow));
+  gArtOldOn = gArtNowOn;
+  gArtNowOn = Net::musicHasArt();
+  if (gArtNowOn) memcpy(gArtNow, Net::musicArt(), sizeof(gArtNow));
+  gArtChangeAt = first ? 0 : gNow;          // no wipe for the very first cover after boot
+}
+
+// Pixel-exact triangles: fillTriangle looks lumpy at this size. h is odd.
+static void triRight(int x, int y, int h, uint16_t c) {
+  int m = h / 2;
+  for (int r = 0; r < h; r++) oled.drawFastHLine(x, y + r, m + 1 - abs(r - m), c);
+}
+static void triLeft(int x, int y, int h, uint16_t c) {   // x = left edge of the bounding box
+  int m = h / 2;
+  for (int r = 0; r < h; r++) { int w = m + 1 - abs(r - m); oled.drawFastHLine(x + m + 1 - w, y + r, w, c); }
+}
+
+static void drawVinyl(int cx, int cy, bool spinning) {
+  if (spinning) gVinylAngle += (gNow - gVinylAt) * 0.0035f;     // ~33 rpm
+  gVinylAt = gNow;
+  oled.drawCircle(cx, cy, 30, WHITE);
+  oled.drawCircle(cx, cy, 29, WHITE);
+  oled.drawCircle(cx, cy, 25, WHITE);
+  oled.drawCircle(cx, cy, 21, WHITE);
+  oled.drawCircle(cx, cy, 17, WHITE);
+  // a glint across the grooves that turns with the record
+  for (int k = 0; k < 2; k++) {
+    float a = gVinylAngle + k * 3.14159f;
+    float ca = cosf(a), sa = sinf(a);
+    for (int r = 15; r <= 28; r++) {
+      int x = cx + (int)lroundf(ca * r), y = cy + (int)lroundf(sa * r);
+      oled.drawPixel(x, y, BLACK);
+      oled.drawPixel(x + 1, y, BLACK);
+    }
+  }
+  oled.fillCircle(cx, cy, 11, WHITE);                   // label
+  float a = gVinylAngle;
+  oled.fillCircle(cx + (int)lroundf(cosf(a) * 6), cy + (int)lroundf(sinf(a) * 6), 2, BLACK);  // mark on the label
+  oled.fillCircle(cx, cy, 2, BLACK);                    // spindle hole
+}
+
+// Cover (or record), with a CRT scan beam sweeping the new one in over the old one.
+static void drawCover() {
+  uint32_t t = gArtChangeAt ? gNow - gArtChangeAt : WIPE_MS;
+  int beam = 64;
+  if (t < WIPE_MS) { uint32_t r = WIPE_MS - t; beam = 64 - (int)(64 * r * r / (WIPE_MS * WIPE_MS)); }  // fast start, eases in at the bottom
+  if (gArtNowOn) oled.drawBitmap(0, 0, gArtNow, 64, 64, WHITE);
+  else drawVinyl(32, 32, gMusicActive && gMusicPlaying);
+  if (beam >= 64) return;
+  oled.fillRect(0, beam, 64, 64 - beam, BLACK);
+  if (gArtOldOn) oled.drawBitmap(0, beam, gArtOld + beam * 8, 64, 64 - beam, WHITE);
+  oled.drawFastHLine(0, beam, 64, WHITE);                                       // the beam
+  if (beam + 1 < 64) oled.fillRect(0, beam + 1, 64, 1, BLACK);
+  for (int x = (gNow / 40) & 1; x < 64; x += 2) if (beam + 2 < 64) oled.drawPixel(x, beam + 2, WHITE);  // its glow
+}
+
+// Title/artist typed out after a song change, then scrolled if too long.
+static void typeLine(int y, const char* s, uint32_t startAt) {
+  if ((int32_t)(gNow - startAt) < 0) return;            // not this line's turn yet
+  int len = strlen(s);
+  int shown = (gNow - startAt) / TYPE_MS;
+  int cols = 10;
+  if (shown < min(len, cols)) {
+    char buf[12];
+    snprintf(buf, sizeof(buf), "%.*s", shown, s);
+    text(MX, y, buf);
+    oled.fillRect(MX + shown * 6, y, 5, 7, WHITE);       // block cursor
+    return;
+  }
+  marquee(MX, y, cols, s, startAt + cols * TYPE_MS);
+}
+
+static void tickEq() {
+  if (gNow - gEqAt >= 70) {
+    gEqAt = gNow;
+    static uint32_t beat = 0;
+    bool kick = gNow / 470 != beat;                     // a "beat" roughly every half second
+    if (kick) beat = gNow / 470;
+    for (int i = 0; i < 10; i++) {
+      uint8_t target = 0;
+      if (gMusicActive && gMusicPlaying) {
+        int base = i < 2 ? 4 : (i < 5 ? 3 : 2);           // more energy in the bass bands
+        target = constrain(base + (int)random(-3, 2), 0, 5);
+        if (kick && i < 3) target = 5;
+      }
+      if (gEqLvl[i] < target) gEqLvl[i] = min<int>(target, gEqLvl[i] + 2);
+      else if (gEqLvl[i] > target) gEqLvl[i]--;
+      if (gEqLvl[i] > gEqPeak[i]) gEqPeak[i] = gEqLvl[i];
+    }
+  }
+  if (gNow - gPeakAt >= 260) {                           // peaks fall slowly
+    gPeakAt = gNow;
+    for (int i = 0; i < 10; i++) if (gEqPeak[i] > gEqLvl[i]) gEqPeak[i]--;
+  }
+}
+
+static void drawEq(int y0) {                             // 10 bars, 5 LED segments each, rows y0..y0+9
+  tickEq();
+  int bottom = y0 + 8;
+  for (int i = 0; i < 10; i++) {
+    int x = MX + i * 6;
+    for (int s = 0; s < gEqLvl[i]; s++) oled.drawFastHLine(x, bottom - s * 2, 5, WHITE);
+    if (gEqPeak[i] > gEqLvl[i]) oled.drawFastHLine(x + 1, bottom - (gEqPeak[i] - 1) * 2, 3, WHITE);
+    if (!gEqLvl[i]) { oled.drawPixel(x + 1, bottom, WHITE); oled.drawPixel(x + 3, bottom, WHITE); }
+  }
+}
+
+static void fmtTime(char* out, size_t n, uint32_t ms) {
+  snprintf(out, n, "%lu:%02lu", (unsigned long)(ms / 60000), (unsigned long)((ms / 1000) % 60));
+}
+
+static void drawTransport(int y) {                      // rows y..y+8
+  bool flashing = gBtnFlash != 255 && gNow - gBtnFlashAt < 180;
+  const int cx[3] = {MX + 5, MX + 30, MX + 55};
+  for (int i = 0; i < 3; i++) {
+    bool hot = flashing && gBtnFlash == i;
+    uint16_t c = hot ? BLACK : WHITE;
+    if (hot) oled.fillRoundRect(cx[i] - 8, y - 1, 17, 11, 3, WHITE);
+    if (i == 0) { oled.drawFastVLine(cx[i] - 5, y + 1, 7, c); triLeft(cx[i] - 4, y + 1, 7, c); triLeft(cx[i], y + 1, 7, c); }
+    if (i == 2) { triRight(cx[i] - 4, y + 1, 7, c); triRight(cx[i], y + 1, 7, c); oled.drawFastVLine(cx[i] + 4, y + 1, 7, c); }
+    if (i == 1) {
+      if (gMusicPlaying) { oled.fillRect(cx[i] - 3, y, 2, 9, c); oled.fillRect(cx[i] + 1, y, 2, 9, c); }
+      else triRight(cx[i] - 2, y, 9, c);
+    }
+  }
+}
+
+static void crtPowerOn() {                               // screen opens from a bright line
+  uint32_t t = gNow - gScreenSince;
+  if (t >= 220) return;
+  int h = t * 32 / 220;
+  oled.fillRect(0, 0, 128, 32 - h, BLACK);
+  oled.fillRect(0, 32 + h, 128, 32 - h, BLACK);
+  oled.drawFastHLine(0, 32 - h, 128, WHITE);
+  oled.drawFastHLine(0, min(63, 32 + h), 128, WHITE);
+}
+
+static void drawMusic() {
+  syncArt();
+  drawCover();
+
+  // state bar: app name + play/pause
+  oled.fillRect(MX - 1, 0, 128 - MX + 1, 9, WHITE);
+  char app[9];
+  const char* src = gMusicActive && gMusicApp[0] ? gMusicApp : "MUSIC";
+  int n = 0;
+  for (; src[n] && n < 7; n++) app[n] = toupper((unsigned char)src[n]);
+  app[n] = 0;
+  text(MX + 1, 1, app, BLACK);
+  if (gMusicActive && gMusicPlaying) triRight(122, 1, 7, BLACK);
+  else if (gMusicActive) { oled.fillRect(120, 1, 2, 7, BLACK); oled.fillRect(124, 1, 2, 7, BLACK); }
+
+  if (!gMusicActive) {
+    text(MX, 13, "Nothing");
+    text(MX, 22, "playing");
+    text(MX, 38, "Start a");
+    text(MX, 47, "song on");
+    text(MX, 56, "phone");
+    if ((gNow / 500) & 1) oled.fillRect(MX + 31, 56, 5, 7, WHITE);   // blinking cursor
+    crtPowerOn();
+    return;
+  }
+
+  typeLine(11, gMusicTitle, gMusicTitleAt);
+  const char* sub = gMusicArtist[0] ? gMusicArtist : gMusicApp;
+  typeLine(20, sub, gMusicTitleAt + min<int>(strlen(gMusicTitle), 10) * TYPE_MS + 60);
+  drawEq(29);
+
+  // segmented progress (20 blocks) - interpolated between updates from the phone
+  uint32_t pos = gMusicPos + (gMusicPlaying ? gNow - gMusicAt : 0);
+  if (gMusicDur && pos > gMusicDur) pos = gMusicDur;
+  int filled = gMusicDur ? (int)((uint64_t)pos * 20 / gMusicDur) : 0;
+  for (int i = 0; i < 20; i++) {
+    int x = MX + i * 3;
+    if (i < filled) oled.fillRect(x, 41, 2, 3, WHITE);
+    else if (i == filled && gMusicDur && ((gNow / 300) & 1)) oled.fillRect(x, 41, 2, 3, WHITE);
+    else oled.drawFastHLine(x, 43, 2, WHITE);
+  }
+
+  // tape counter: elapsed / remaining; blinks while paused, like an old deck
+  if (gMusicPlaying || ((gNow / 500) & 1)) {
+    char t[12];
+    fmtTime(t, sizeof(t), pos);
+    text(MX, 46, t);
+    if (gMusicDur) { char r[12]; fmtTime(r + 1, sizeof(r) - 1, gMusicDur - pos); r[0] = '-'; rightText(128, 46, r); }
+    else rightText(128, 46, "LIVE");
+  }
+
+  drawTransport(55);
+  crtPowerOn();
+}
+
+// "Call Mom?" - who the phone found; D7 calls, D6 next match, D10 cancels. Nothing dials before D7.
+static void drawChoice() {
+  uint8_t i = gChoiceIdx < gChoiceN ? gChoiceIdx : 0;
+  oled.fillRect(0, 0, 128, 10, WHITE);
+  // a small handset that rings (wiggles)
+  int wig = ((gNow / 90) % 4 == 1) ? -1 : ((gNow / 90) % 4 == 3) ? 1 : 0;
+  int hx = 3 + wig;
+  oled.fillRoundRect(hx, 2, 3, 6, 1, BLACK);
+  oled.fillRoundRect(hx + 7, 2, 3, 6, 1, BLACK);
+  oled.drawFastHLine(hx + 1, 2, 8, BLACK);
+  text(17, 1, "CALL?", BLACK);
+  if (gChoiceN > 1) {
+    char k[8];
+    snprintf(k, sizeof(k), "%u/%u", (unsigned)(i + 1), (unsigned)gChoiceN);
+    rightText(126, 1, k, BLACK);
+  }
+  const char* name = gChoiceN ? gChoiceName[i] : "";
+  int nl = strlen(name);
+  if (nl <= 10) {                                   // big letters when it fits
+    oled.setTextSize(2);
+    oled.setTextColor(WHITE);
+    oled.setCursor((128 - nl * 12) / 2, 15);
+    oled.print(name);
+    oled.setTextSize(1);
+  } else {
+    char l1[22], l2[22];
+    snprintf(l1, sizeof(l1), "%.21s", name);
+    snprintf(l2, sizeof(l2), "%.21s", nl > 21 ? name + 21 : "");
+    centerText(14, l1);
+    if (l2[0]) centerText(23, l2);
+  }
+  centerText(35, gChoiceN ? gChoiceSub[i] : "");
+  // time left: a dotted fuse that burns down
+  uint32_t el = gNow - gChoiceAt;
+  int w = el >= gChoiceMs ? 0 : (int)(128 - (uint64_t)el * 128 / gChoiceMs);
+  for (int x = 0; x < w; x += 2) oled.drawPixel(x, 46, WHITE);
+  // button labels, under D6 / D7 / D10
+  if (gChoiceN > 1) text(0, 55, "NEXT");
+  bool pulse = (gNow / 450) & 1;
+  if (pulse) { oled.fillRoundRect(46, 53, 36, 11, 3, WHITE); text(52, 55, "CALL", BLACK); }
+  else { oled.drawRoundRect(46, 53, 36, 11, 3, WHITE); text(52, 55, "CALL"); }
+  rightText(128, 55, "NO");
 }
 
 static void drawCustom() {
@@ -525,6 +860,8 @@ static void drawCustom() {
       else drawChatIdle();
       break;
     case Screen::INFO: drawInfo(); break;
+    case Screen::MUSIC: drawMusic(); break;
+    case Screen::CHOICE: drawChoice(); break;
     default: break;
   }
   oled.display();
@@ -589,12 +926,15 @@ const char* screenName() {
     case Screen::CHAT: return "CHAT";
     case Screen::CHAT_REC: return "CHAT_REC";
     case Screen::SLEEP: return "SLEEP";
+    case Screen::MUSIC: return "MUSIC";
+    case Screen::CHOICE: return "CHOICE";
   }
   return "?";
 }
 
 void frame(uint32_t now) {
   gNow = now;
+  if (gPanelOff) return;                 // screen is dark: draw nothing, push nothing
   if (gReacting && now > gReactUntil) {
     gReacting = false;
     if (gScreen == Screen::THINKING) applyThinkingEyes();
@@ -647,6 +987,31 @@ void setLanguage(const char* code) {
 
 void setLiveText(const char* t) {
   snprintf(gLive, sizeof(gLive), "%s", t ? t : "");
+}
+
+void setMusic(bool active, bool playing, uint32_t posMs, uint32_t durMs, const char* app, const char* title, const char* artist) {
+  if (strcmp(title, gMusicTitle) != 0 || strcmp(artist, gMusicArtist) != 0) gMusicTitleAt = millis();
+  gMusicActive = active;
+  gMusicPlaying = playing;
+  gMusicPos = posMs;
+  gMusicDur = durMs;
+  gMusicAt = millis();
+  snprintf(gMusicApp, sizeof(gMusicApp), "%s", app);
+  snprintf(gMusicTitle, sizeof(gMusicTitle), "%s", title);
+  snprintf(gMusicArtist, sizeof(gMusicArtist), "%s", artist);
+}
+
+void setMusicMode(bool music) { gMusicModeUi = music; }
+
+void musicButton(uint8_t which) {
+  gBtnFlash = which;
+  gBtnFlashAt = millis();
+  if (which == 1 && gMusicActive) {                 // flip at once; the phone confirms a moment later
+    uint32_t now = millis();
+    if (gMusicPlaying) gMusicPos += now - gMusicAt;
+    gMusicAt = now;
+    gMusicPlaying = !gMusicPlaying;
+  }
 }
 
 void setStage(const char* s) {
@@ -715,6 +1080,133 @@ void react(React r, uint16_t ms) {
       break;
   }
 }
+
+// ---------------------------------------------------------------------------
+// Panel power + old-TV effects
+// ---------------------------------------------------------------------------
+static void pushRaw() { oled.Adafruit_SH1106G::display(); }   // no overlays, no mirror
+
+static void powerGlyph(int cx, int cy) {
+  oled.drawCircle(cx, cy, 10, WHITE);
+  oled.drawCircle(cx, cy, 9, WHITE);
+  oled.fillRect(cx - 4, cy - 11, 9, 8, BLACK);
+  oled.fillRect(cx - 1, cy - 13, 3, 12, WHITE);
+}
+
+// The picture squashes into a bright line, the line shrinks to a dot, the dot goes out.
+static void crtCollapse(uint16_t squashMs, uint16_t lineMs) {
+  static uint8_t orig[128 * 64 / 8];
+  memcpy(orig, oled.getBuffer(), sizeof(orig));
+  uint32_t t0 = millis();
+  for (uint32_t t = 0; t < squashMs; t = millis() - t0) {
+    int h = 32 - (int)(31 * t / squashMs);               // half height 32 -> 1
+    oled.clearDisplay();
+    for (int y = 32 - h; y < 32 + h; y++) {
+      int sy = (y - (32 - h)) * 64 / (2 * h);
+      const uint8_t* row = orig + (sy >> 3) * 128;
+      uint8_t bit = 1 << (sy & 7);
+      for (int x = 0; x < 128; x++) if (row[x] & bit) oled.drawPixel(x, y, WHITE);
+    }
+    if (h < 12) oled.drawFastHLine(0, 32, 128, WHITE);  // energy piles up in the middle
+    pushRaw();
+  }
+  t0 = millis();
+  for (uint32_t t = 0; t < lineMs; t = millis() - t0) {
+    int w = 64 - (int)(61 * t / lineMs);
+    oled.clearDisplay();
+    oled.drawFastHLine(64 - w, 32, 2 * w, WHITE);
+    if (w > 10) { oled.drawFastHLine(64 - w / 3, 31, 2 * w / 3, WHITE); oled.drawFastHLine(64 - w / 3, 33, 2 * w / 3, WHITE); }
+    pushRaw();
+  }
+  oled.clearDisplay();
+  oled.fillRect(63, 31, 3, 3, WHITE);
+  pushRaw();
+  delay(120);
+  oled.clearDisplay();
+  oled.drawPixel(64, 32, WHITE);
+  pushRaw();
+  delay(80);
+  oled.clearDisplay();
+  pushRaw();
+}
+
+void setPanel(bool on) {
+  if (on == !gPanelOff) return;
+  gPanelOff = !on;
+  oled.oled_command(on ? SH110X_DISPLAYON : SH110X_DISPLAYOFF);
+  if (on) gLastCustomFrame = 0;
+}
+
+bool panelOn() { return !gPanelOff; }
+
+void screenOffEffect() {
+  if (gPanelOff) return;
+  gHoldLabel = nullptr;
+  crtCollapse(170, 130);
+  setPanel(false);
+}
+
+void powerOffScreen(const char* title) {
+  gToast[0] = 0;
+  gHoldLabel = nullptr;
+  gCaption[0] = 0;
+  setPanel(true);
+  oled.setContrast(OLED_CONTRAST);
+  oled.clearDisplay();
+  powerGlyph(64, 22);
+  centerText(42, title);
+  pushRaw();
+  delay(700);
+  crtCollapse(260, 200);
+  setPanel(false);
+}
+
+void powerOnSplash() {
+  oled.clearDisplay();
+  pushRaw();
+  setPanel(true);
+  oled.setContrast(OLED_CONTRAST);
+  for (int h = 1; h <= 32; h += 4) {                    // old-TV switch-on: a line opens into the picture
+    oled.clearDisplay();
+    powerGlyph(64, 22);
+    centerText(42, "Starting...");
+    oled.fillRect(0, 0, 128, 32 - h, BLACK);
+    oled.fillRect(0, 32 + h, 128, 32 - h, BLACK);
+    oled.drawFastHLine(0, 32 - h, 128, WHITE);
+    oled.drawFastHLine(0, min(63, 32 + h), 128, WHITE);
+    pushRaw();
+  }
+  oled.clearDisplay();
+  powerGlyph(64, 22);
+  centerText(42, "Starting...");
+  pushRaw();
+}
+
+bool musicPlaying() { return gMusicActive && gMusicPlaying; }
+
+void notify(const char* app, const char* title, const char* text) {
+  snprintf(gNotifApp, sizeof(gNotifApp), "%s", app);
+  snprintf(gNotifTitle, sizeof(gNotifTitle), "%s", title);
+  snprintf(gNotifText, sizeof(gNotifText), "%s", text);
+  gNotifAt = millis();
+  gNotifOn = true;
+  gLastCustomFrame = 0;
+}
+bool notifyShowing() { return gNotifOn && millis() - gNotifAt < NOTIF_MS; }
+void dismissNotify() { gNotifOn = false; }
+
+void setChoice(const char* kind, uint8_t count, const char* const* names, const char* const* subs, uint32_t timeoutMs) {
+  snprintf(gChoiceKind, sizeof(gChoiceKind), "%s", kind);
+  gChoiceN = count > 4 ? 4 : count;
+  for (uint8_t i = 0; i < gChoiceN; i++) {
+    snprintf(gChoiceName[i], sizeof(gChoiceName[i]), "%s", names[i]);
+    snprintf(gChoiceSub[i], sizeof(gChoiceSub[i]), "%s", subs[i]);
+  }
+  gChoiceIdx = 0;
+  gChoiceAt = millis();
+  gChoiceMs = timeoutMs ? timeoutMs : 1;
+}
+void setChoiceIndex(uint8_t i) { gChoiceIdx = i; }
 
 void setSleeping(bool s) {
   if (s == gSleeping) return;

@@ -78,8 +78,15 @@ final class Text {
         StringBuilder body = new StringBuilder();
         for (String line : (raw == null ? "" : raw).split("\n")) {
             String t = line.trim();
-            java.util.regex.Matcher m = Pattern.compile("(?i)^lang(uage)?\\s*[:=-]\\s*(en|hi|mr)\\b.*").matcher(t);
-            if (m.matches()) { lang = m.group(2).toLowerCase(java.util.Locale.US); continue; }
+            // "LANG: en" on its own line, or glued to the answer ("LANG: enParis is...")
+            java.util.regex.Matcher m = Pattern.compile("^(?i:lang(?:uage)?)\\s*[:=-]\\s*(?i:(en|hi|mr))(?=$|[^a-z])(.*)$").matcher(t);
+            if (m.matches()) {
+                lang = m.group(1).toLowerCase(java.util.Locale.US);
+                String rest = m.group(2).replaceFirst("^[\\s.:-]+", "");
+                if (rest.isEmpty()) continue;
+                line = rest;
+                t = rest;
+            }
             if (t.toUpperCase(java.util.Locale.US).startsWith("ROMAN:")) { roman = t.substring(6).trim(); continue; }
             if (body.length() > 0) body.append('\n');
             body.append(line);

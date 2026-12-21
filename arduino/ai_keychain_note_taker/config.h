@@ -5,7 +5,7 @@
 #pragma once
 #include <Arduino.h>
 
-#define FW_VERSION "2.4.0"
+#define FW_VERSION "2.8.0"
 
 // ---- Wi-Fi + phone server ---------------------------------------------------
 // The keychain remembers up to 5 Wi-Fi networks and joins the strongest one in
@@ -28,6 +28,7 @@
 #define PIN_BTN_TALK  D6    // GPIO21
 #define PIN_BTN_SAVE  D7    // GPIO20
 #define PIN_BTN_NEXT  D10   // GPIO10
+#define PIN_BTN_POWER 9     // GPIO9 = the XIAO's BOOT button: tap = screen off, hold = power off / on
 #define PIN_I2S_SCK   D1    // GPIO3  INMP441 SCK
 #define PIN_I2S_WS    D2    // GPIO4  INMP441 WS
 #define PIN_I2S_SD    D3    // GPIO5  INMP441 SD   (L/R -> GND)
@@ -67,3 +68,11 @@
 #define SCREEN_IDLE_MS    180000   // reply / chat go back to the eyes after 3 min
 #define SLEEP_AFTER_MS    600000   // eyes doze off after 10 min untouched
 #define STAT_INTERVAL_MS  2000     // status heartbeat to the phone
+
+// ---- Power (BOOT button) ------------------------------------------------------
+#define POWER_OFF_HOLD_MS 2000     // hold BOOT this long to switch off
+#define POWER_ON_HOLD_MS  1000     // hold BOOT this long to switch back on
+#define PANEL_OFF_MS      720000   // screen goes dark after 12 min untouched (any button wakes it)
+#define AUTO_OFF_MS       1800000  // switch off after 30 min untouched (never while recording,
+                                   //   thinking, or playing music in music mode)
+#define LOW_BATTERY_V     3.45f    // with a battery divider wired: switch off below this

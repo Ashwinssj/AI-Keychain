@@ -68,6 +68,108 @@ final class Brain {
     private volatile java.util.concurrent.ScheduledFuture<?> pendingTimer;
     private final java.util.concurrent.ScheduledExecutorService timers = Executors.newSingleThreadScheduledExecutor();
     private static final int RESUME_WINDOW_S = 120;
+
+    // ---------------------------------------------------------------- music (now playing)
+    static final class NowPlaying {
+        String pkg = "", app = "", title = "", artist = "", album = "";
+        boolean playing;
+        long positionMs, durationMs;
+        android.graphics.Bitmap art;
+        String artUri = "";                    // used when the player gives a link instead of a picture
+    }
+    private volatile JSONObject music = obj("active", false);
+    private volatile byte[] artJpeg;          // colour cover for the app
+    private volatile byte[] artBits;          // 64x64 1-bit cover for the OLED (512 bytes)
+    private volatile int artVersion;
+    private volatile String artKey = "";
+    private volatile String lastNpLine = "";
+
+    // ---------------------------------------------------------------- phone actions (AI Chat)
+    private final java.util.LinkedList<JSONObject> notifs = new java.util.LinkedList<>();   // newest first, memory only
+    private final java.util.Map<String, String> notifSeen = new java.util.HashMap<>();       // key -> last title|text
+    private final java.util.Map<String, String[]> notifApps = new java.util.LinkedHashMap<>(); // pkg -> {name, category}
+    private volatile List<Phone.Match> choice;                                               // call waiting for the keychain
+    private volatile List<Phone.Match> callSuggest = new java.util.ArrayList<>();            // "add Ashwin to the call list?"
+    private volatile String callSuggestFor = "";
+    private volatile int choiceId;
+    private final java.util.concurrent.atomic.AtomicInteger choiceSeq = new java.util.concurrent.atomic.AtomicInteger();
+
+    // ---------------------------------------------------------------- call list: the only people AI Chat may call
+    static final int CALL_LIST_MAX = 25;
+
+    JSONArray callList() {
+        try { return new JSONArray(prefs.getString("call_list", "[]")); } catch (Exception e) { return new JSONArray(); }
+    }
+
+    /** @return null when added, otherwise why not. */
+    synchronized String callListAdd(String name, String number, String nick) {
+        name = name == null ? "" : name.trim();
+        number = number == null ? "" : number.trim();
+        if (Phone.digits(number).length() < 3) return "That number doesn't look right";
+        if (name.isEmpty()) name = number;
+        JSONArray a = callList();
+        for (int i = 0; i < a.length(); i++)
+            if (Phone.digits(a.optJSONObject(i).optString("number")).equals(Phone.digits(number))) return name + " is already on the list";
+        if (a.length() >= CALL_LIST_MAX) return "The call list is full (" + CALL_LIST_MAX + ")";
+        a.put(obj("name", name, "number", number, "nick", nick == null ? "" : nick.trim()));
+        prefs.edit().putString("call_list", a.toString()).apply();
+        log("phone", "added " + name + " to the call list", "info");
+        List<Phone.Match> left = new java.util.ArrayList<>();
+        for (Phone.Match x : callSuggest) if (!Phone.digits(x.number).equals(Phone.digits(number))) left.add(x);
+        callSuggest = left;
+        emitPhone();
+        return null;
+    }
+
+    private synchronized void callListEdit(String number, String nick, boolean remove) {
+        JSONArray a = callList(), out = new JSONArray();
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject e = a.optJSONObject(i);
+            if (Phone.digits(e.optString("number")).equals(Phone.digits(number))) {
+                if (remove) { log("phone", "removed " + e.optString("name") + " from the call list", "info"); continue; }
+                try { e.put("nick", nick == null ? "" : nick.trim()); } catch (Exception ignored) { }
+            }
+            out.put(e);
+        }
+        prefs.edit().putString("call_list", out.toString()).apply();
+        emitPhone();
+    }
+
+    /** For the AI: "Chinmay Joshi; Sunita Patil (also called: Aai, Mummy)". */
+    String callListPrompt() {
+        JSONArray a = callList();
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject e = a.optJSONObject(i);
+            if (sb.length() > 0) sb.append("; ");
+            sb.append(e.optString("name"));
+            if (!e.optString("nick").trim().isEmpty()) sb.append(" (also called: ").append(e.optString("nick").trim()).append(")");
+        }
+        return sb.toString();
+    }
+
+    /** For speech-to-text: every name and nickname, comma separated. */
+    String callListHint() {
+        JSONArray a = callList();
+        java.util.LinkedHashSet<String> names = new java.util.LinkedHashSet<>();
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject e = a.optJSONObject(i);
+            names.add(e.optString("name").trim());
+            for (String n : e.optString("nick").split(",")) if (!n.trim().isEmpty()) names.add(n.trim());
+        }
+        names.remove("");
+        return String.join(", ", names);
+    }
+
+    boolean notifRead() { return prefs.getBoolean("notif_read", false); }
+    boolean notifPopups() { return prefs.getBoolean("notif_popups", false); }
+    boolean popupFor(String pkg, String cat) {
+        String k = "notif_app_" + pkg;
+        return prefs.contains(k) ? prefs.getBoolean(k, true) : Phone.popupByDefault(pkg, cat);
+    }
+
+    /** "ai" (assistant: eyes, notes, chat) or "music" (now-playing screen is the keychain's home). */
+    String keychainMode() { return prefs.getString("kc_mode", "ai"); }
     // the Wi-Fi choice last requested from the app (null = none pending)
     private volatile String wantedWifi;
     private volatile long wantedWifiAt;
@@ -133,6 +235,9 @@ final class Brain {
                 }
             } catch (Exception ignored) { }
         });
+        timers.scheduleAtFixedRate(() -> {
+            if (music.optBoolean("playing")) { lastNpLine = npLine(); deviceSend(lastNpLine); }
+        }, 15, 15, java.util.concurrent.TimeUnit.SECONDS);
         worker.submit(() -> {                      // unpack + load the speech model in the background
             if (speech.load()) log("stt", "speech model ready", "info");
             else log("stt", speech.error(), "warn");
@@ -263,6 +368,10 @@ final class Brain {
         log("keychain", "connected from " + c.peer, "info");
         c.sendText("WELCOME " + obj("server", VERSION, "time", System.currentTimeMillis() / 1000));
         c.sendText("LANG:" + langTag());
+        c.sendText("MODE:" + keychainMode());
+        byte[] bits = artBits;
+        c.sendFrame(0x2, bits != null ? artFrame(bits) : new byte[] { 0x03 });
+        c.sendText(npLine());
         updateMirror();
     }
 
@@ -282,8 +391,8 @@ final class Brain {
         }
         if (device == c) {
             device = null;
-            setDeviceInfo(obj("connected", false, "disconnected_at", System.currentTimeMillis() / 1000.0));
-            log("keychain", "disconnected", "warn");
+            setDeviceInfo(obj("connected", false, "off", c.bye != null, "disconnected_at", System.currentTimeMillis() / 1000.0));
+            if (c.bye == null) log("keychain", "disconnected", "warn");
         }
     }
 
@@ -322,6 +431,14 @@ final class Brain {
             if (text.startsWith("STAT ")) { setDeviceInfo(new JSONObject(text.substring(5))); return; }
             if (text.equals("PING")) { c.sendText("PONG"); return; }
             if (text.startsWith("EVT ")) { log("keychain", text.substring(4), "info"); return; }
+            if (text.startsWith("BYE")) {                // switching itself off; the link closes next
+                String why = text.length() > 4 ? text.substring(4) : "";
+                c.bye = why;
+                log("keychain", "switched off" + (why.equals("button") ? " with the BOOT button"
+                    : why.equals("idle") ? " after 30 min unused" : why.equals("battery") ? " - battery low, charge it"
+                    : "") + ". Hold BOOT for 1 s to switch it on.", why.equals("battery") ? "warn" : "info");
+                return;
+            }
             if (text.startsWith("WIFI:NETS ")) {
                 JSONArray nets = new JSONArray(text.substring(10));
                 setDeviceInfo(obj("nets", nets));
@@ -411,6 +528,13 @@ final class Brain {
                 lastNote = null;
                 setStage("idle", null, null, null, null);
                 c.sendText("CLEARED");
+            } else if (text.startsWith("MEDIA:")) {
+                String a = text.substring(6).toLowerCase(java.util.Locale.US);
+                if (!MediaWatcher.control(a)) c.sendText("ERR:No music app is playing");
+            } else if (text.startsWith("CHOICE:")) {
+                onChoice(text.substring(7));
+            } else if (text.startsWith("MODE:SET:")) {
+                setKeychainMode(text.substring(9), false);
             } else if (text.equals("CHAT:RESET")) {
                 newChatTopic();
                 c.sendText("CHAT_RESET");
@@ -523,7 +647,7 @@ final class Brain {
                         return "";
                     }
                 }
-                Llm.Result r = llm().transcribe(wav, lang, prior);
+                Llm.Result r = llm().transcribe(wav, lang, prior, "chat".equals(c.mode) ? callListHint() : "");
                 if (r.ok) {
                     String t = r.text;
                     if (Text.isPromptEcho(t) || Text.isStockInvention(t, borderline) || t.equalsIgnoreCase(c.lastPiece)) {
@@ -672,10 +796,10 @@ final class Brain {
         Llm.Result res;
         try {
             if (mode.equals("chat")) {
-                List<JSONObject> history = store.chatContext();
+                List<JSONObject> history = llmHistory(store.chatContext());
                 store.chatAdd("user", question, source);
                 emit(obj("t", "chat_updated"));
-                res = llm().chat(history, question, lang);
+                res = llm().chat(history, question, lang, callListPrompt());
             } else {
                 res = llm().note(question, lang);
             }
@@ -689,12 +813,26 @@ final class Brain {
             fail(res.error, toDevice ? j : -1, null);
             return res;
         }
+        JSONObject act = mode.equals("chat") ? parseAction(res.text) : null;
+        if (act == null && mode.equals("chat")) act = impliedCall(question, res.text);
+        if (act != null) {
+            log("phone", "chat asked for: " + act, "info");
+            if ("call".equals(act.optString("action"))) {
+                String said = callAction(act, j, toDevice);
+                if (said == null) return new Llm.Result("(confirm the call on the keychain)", true, "", res.latencyMs);
+                res = new Llm.Result("LANG: en\n" + said, true, "", res.latencyMs);
+            } else {
+                res = notificationsAnswer(act, question, lang, res.latencyMs);
+                if (!res.ok) { fail(res.error, toDevice ? j : -1, null); return res; }
+            }
+        }
         String[] parts = Text.parseReply(res.text, lang);
         String reply = parts[0].isEmpty() ? res.text : parts[0], roman = parts[1], replyLang = parts[2];
         res = new Llm.Result(reply, true, "", res.latencyMs);
         try {
             if (mode.equals("chat")) {
-                store.chatAdd("assistant", res.text, "ai");
+                if (act != null) store.chatAdd("assistant", res.text, "phone", act);
+                else store.chatAdd("assistant", res.text, "ai");
                 emit(obj("t", "chat_updated"));
             } else {
                 lastNote = obj("question", question, "answer", res.text, "saved", false, "source", source,
@@ -747,7 +885,7 @@ final class Brain {
                 return null;
             case "btn": {
                 String b = msg.optString("b").toUpperCase(), a = msg.optString("a", "tap").toLowerCase();
-                if (!(b.equals("D6") || b.equals("D7") || b.equals("D10"))
+                if (!(b.equals("D6") || b.equals("D7") || b.equals("D10") || b.equals("BOOT"))
                     || !java.util.Arrays.asList("tap", "long", "vlong", "down", "up").contains(a)) return obj("t", "error", "msg", "Unknown button");
                 if (!deviceSend("BTN:" + b + ":" + a)) return offline;
                 if (!a.equals("up")) log("app", "remote " + b + " " + a, "info");
@@ -764,6 +902,43 @@ final class Brain {
                 log("app", "added Wi-Fi network '" + ssid + "' to the keychain", "info");   // password never logged
                 return obj("t", "toast", "msg", "Sent " + ssid + " to the keychain");
             }
+            case "media": {
+                String a = msg.optString("a", "toggle");
+                if (!MediaWatcher.control(a)) return obj("t", "error", "msg",
+                    MediaWatcher.hasAccess(ctx) ? "No music app is playing" : "Allow music access first");
+                return null;
+            }
+            case "phone_set": {
+                String key = msg.optString("key");
+                if (!key.equals("notif_read") && !key.equals("notif_popups")) return obj("t", "error", "msg", "Unknown setting");
+                boolean on = msg.optBoolean("on");
+                prefs.edit().putBoolean(key, on).apply();
+                if (key.equals("notif_read") && !on) synchronized (notifs) { notifs.clear(); notifSeen.clear(); }
+                log("phone", (key.equals("notif_read") ? "AI Chat reading notifications: " : "notification pop-ups on the keychain: ")
+                    + (on ? "on" : "off"), "info");
+                emitPhone();
+                return null;
+            }
+            case "call_list": {
+                String op = msg.optString("op");
+                if (op.equals("add")) {
+                    String err = callListAdd(msg.optString("name"), msg.optString("number"), msg.optString("nick"));
+                    return err == null ? obj("t", "toast", "msg", "Added to the call list") : obj("t", "error", "msg", err);
+                }
+                if (op.equals("del") || op.equals("nick")) { callListEdit(msg.optString("number"), msg.optString("nick"), op.equals("del")); return null; }
+                if (op.equals("dismiss")) { callSuggest = new java.util.ArrayList<>(); emitPhone(); return null; }
+                return obj("t", "error", "msg", "Unknown call-list change");
+            }
+            case "notif_app": {
+                String pkg = msg.optString("pkg");
+                if (pkg.isEmpty()) return obj("t", "error", "msg", "No app");
+                prefs.edit().putBoolean("notif_app_" + pkg, msg.optBoolean("on")).apply();
+                emitPhone();
+                return null;
+            }
+            case "kc_mode":
+                setKeychainMode(msg.optString("mode"), true);
+                return obj("t", "toast", "msg", "music".equals(keychainMode()) ? "Keychain: music player" : "Keychain: AI assistant");
             case "wifi_use": {
                 String ssid = msg.optString("ssid").trim();
                 wantedWifi = ssid;
@@ -792,6 +967,405 @@ final class Brain {
             default:
                 return obj("t", "error", "msg", "Unknown command '" + t + "'");
         }
+    }
+
+    // ------------------------------------------------------------------ phone actions
+    /** The model's one-line JSON action ({"action":"call"|"notifications",...}), or null for a normal reply. */
+    static JSONObject parseAction(String text) {
+        int a = text.indexOf('{'), z = text.lastIndexOf('}');
+        if (a < 0 || z <= a) return null;
+        String before = text.substring(0, a).replaceAll("(?im)^\\s*LANG:\\s*\\w+\\s*$", "").trim();
+        if (!before.isEmpty()) return null;                 // braces inside an ordinary answer
+        try {
+            JSONObject o = new JSONObject(text.substring(a, z + 1));
+            String k = o.optString("action");
+            return k.equals("call") || k.equals("notifications") ? o : null;
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    /**
+     * The AI's view of the chat. Phone turns appear as the action JSON it produced ({"action":"call",...});
+     * outcomes like "Calling X..." are left out, otherwise the model learns to answer "Calling X..." in text
+     * and nothing gets dialled.
+     */
+    static List<JSONObject> llmHistory(List<JSONObject> ctx) {
+        List<JSONObject> out = new java.util.ArrayList<>();
+        for (JSONObject m : ctx) {
+            String c = m.optString("content");
+            if ("phone".equals(m.optString("source"))) {
+                JSONObject a = m.optJSONObject("action");
+                if (a != null) out.add(obj("role", "assistant", "content", a.toString()));
+                continue;
+            }
+            // messages saved before this was fixed
+            if ("assistant".equals(m.optString("role")) && (c.startsWith("Calling ") || c.equals("Call cancelled.")
+                || (c.startsWith("Call ") && c.endsWith("(confirm on the keychain)")))) continue;
+            out.add(m);
+        }
+        return out;
+    }
+
+    private static final java.util.regex.Pattern CALL_WORDS =
+        java.util.regex.Pattern.compile("(?i)\\b(call|phone|ring|dial)\\b|कॉल|फोन|फ़ोन");
+    private static final java.util.regex.Pattern CALLING_REPLY =
+        java.util.regex.Pattern.compile("(?is)^\\s*(?:LANG:\\s*\\w{2}\\s*)?(?:ok(?:ay)?[,.!]?\\s*)?(?:calling|dialing|phoning|ringing)\\s+(.{1,40}?)[\\s.!…]*$");
+
+    /** The model answered "Calling Chino..." in text for a call request: treat it as the call action. */
+    static JSONObject impliedCall(String question, String reply) {
+        if (!CALL_WORDS.matcher(question).find()) return null;
+        java.util.regex.Matcher m = CALLING_REPLY.matcher(reply);
+        if (!m.matches()) return null;
+        return obj("action", "call", "who", m.group(1).trim(), "alt", new JSONArray());
+    }
+
+    /**
+     * "Call Rahul": find the contact and ask the keychain to confirm (D7 call, D6 next match, D10 cancel).
+     * From the app (phone in hand) it opens the dialer instead. @return reply text, or null = waiting for the keychain.
+     */
+    private String callAction(JSONObject act, int j, boolean toDevice) {
+        String who = act.optString("who").trim();
+        List<String> alts = new java.util.ArrayList<>();
+        JSONArray al = act.optJSONArray("alt");
+        for (int i = 0; al != null && i < al.length(); i++) alts.add(al.optString(i));
+        JSONArray list = callList();
+        if (list.length() == 0)
+            return "Your call list is empty. Add people in the AI Keychain app: Settings > Phone actions > Add from contacts.";
+        if (!Phone.canCall(ctx))
+            return "To call from the keychain, open the AI Keychain app, Settings > Phone actions, and allow calls.";
+        List<Phone.Match> m = Phone.matchList(list, who, alts, 4);
+        if (m.isEmpty()) {
+            String said = who.isEmpty() ? "That person" : who;
+            List<Phone.Match> found = Phone.searchContacts(ctx, who, 3);
+            callSuggest = found;
+            callSuggestFor = said;
+            emitPhone();
+            log("phone", "'" + said + "' isn't on the call list" + (found.isEmpty() ? "" : "; offering " + found.get(0).name + " from contacts"), "info");
+            return found.isEmpty()
+                ? said + " isn't on your call list. Add them in the app: Settings > Phone actions."
+                : said + " isn't on your call list. Found " + found.get(0).name + " in your contacts: tap Add in the app to allow calls.";
+        }
+        StringBuilder names = new StringBuilder();
+        for (Phone.Match x : m) names.append(names.length() > 0 ? ", " : "").append(x.name).append(" (").append(x.score).append(")");
+        log("phone", "call '" + who + "' -> " + names, "info");
+
+        if (!toDevice) {                                    // typed in the app: open the dialer, the user presses call
+            try {
+                android.content.Intent i = new android.content.Intent(android.content.Intent.ACTION_DIAL,
+                    android.net.Uri.fromParts("tel", m.get(0).number, null)).addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK);
+                ctx.startActivity(i);
+                return "Opening the dialer for " + m.get(0).name + ".";
+            } catch (Exception e) {
+                return m.get(0).name + ": " + m.get(0).number;
+            }
+        }
+        int id = choiceSeq.incrementAndGet();
+        choice = m;
+        choiceId = id;
+        StringBuilder sb = new StringBuilder("CHOICE:").append(id).append("|CALL");
+        for (Phone.Match x : m) {
+            String sub = x.name.equals(x.number) ? "" : x.number;
+            sb.append('|').append(oledField(x.name, 40).replace('~', '-')).append('~').append(oledField(sub, 30).replace('~', '-'));
+        }
+        if (isCurrent(j)) deviceSend(sb.toString());
+        try { store.chatAdd("assistant", "Call " + m.get(0).name + "? (confirm on the keychain)", "phone", act); } catch (Exception ignored) { }
+        emit(obj("t", "chat_updated"));
+        setStage("reply", null, null, "Call " + m.get(0).name + "? Confirm on the keychain.", "");
+        final List<Phone.Match> mine = m;
+        timers.schedule(() -> { if (choice == mine) choice = null; }, 40, java.util.concurrent.TimeUnit.SECONDS);
+        return null;
+    }
+
+    /** Keychain answered the call card: "<id>:<index>" or "<id>:X". */
+    private void onChoice(String spec) {
+        int c = spec.indexOf(':');
+        if (c < 0) return;
+        List<Phone.Match> m = choice;
+        int id;
+        try { id = Integer.parseInt(spec.substring(0, c)); } catch (Exception e) { return; }
+        if (m == null || id != choiceId) return;
+        choice = null;
+        String pick = spec.substring(c + 1);
+        String reply;
+        if (pick.equals("X")) {
+            reply = "Call cancelled.";
+            log("phone", "call cancelled on the keychain", "info");
+        } else {
+            int i;
+            try { i = Integer.parseInt(pick); } catch (Exception e) { return; }
+            if (i < 0 || i >= m.size()) return;
+            Phone.Match x = m.get(i);
+            boolean ok = Phone.placeCall(ctx, x.number);
+            reply = ok ? "Calling " + x.name + "..." : "Couldn't start the call. Allow calls in the app (Settings > Phone actions).";
+            log("phone", ok ? "calling " + x.name : "call failed (permission?)", ok ? "info" : "warn");
+        }
+        try { store.chatAdd("assistant", reply, "phone", null); } catch (Exception ignored) { }
+        emit(obj("t", "chat_updated"));
+        deviceSend("LANG:en");
+        deviceSend("REPLY:CHAT:" + Text.oledSafe(reply));
+    }
+
+    /** "Any new messages?" - answered from the notifications seen since they were switched on. */
+    private Llm.Result notificationsAnswer(JSONObject act, String question, String lang, int ms) {
+        if (!notifRead() || !MediaWatcher.hasAccess(ctx))
+            return new Llm.Result("LANG: en\nTo read your notifications, open the AI Keychain app, Settings > Phone actions, "
+                + "and turn on 'AI Chat can read notifications'.", true, "", ms);
+        StringBuilder list = new StringBuilder();
+        long now = System.currentTimeMillis();
+        synchronized (notifs) {
+            for (JSONObject n : notifs) {
+                long ageMin = (now - (long) (n.optDouble("ts") * 1000)) / 60000;
+                if (ageMin > 24 * 60) continue;
+                list.append("- [").append(n.optString("app")).append("] ").append(n.optString("title"))
+                    .append(": ").append(n.optString("text")).append(" (")
+                    .append(ageMin < 1 ? "just now" : ageMin < 60 ? ageMin + " min ago" : (ageMin / 60) + " h ago").append(")\n");
+            }
+        }
+        if (list.length() == 0) return new Llm.Result("LANG: en\nNo new notifications since you turned this on.", true, "", ms);
+        try {
+            Llm.Result r = llm().notifications(list.toString(), question, lang);
+            return new Llm.Result(r.text, r.ok, r.error, ms + r.latencyMs);
+        } catch (Exception e) {
+            return new Llm.Result("", false, "AI request failed: " + e.getMessage(), ms);
+        }
+    }
+
+    /** Called by MediaWatcher (UI thread) for every posted notification; does nothing unless switched on. */
+    void onPhoneNotification(android.service.notification.StatusBarNotification sbn) {
+        if (!notifRead() && !notifPopups()) return;
+        final String[] n = Phone.readNotification(ctx, sbn);
+        if (n == null) return;
+        final String key = sbn.getKey();
+        final long when = sbn.getPostTime();
+        musicQ.execute(() -> {
+            try { addNotification(key, n, when); } catch (Exception e) { log("phone", "notification: " + e, "warn"); }
+        });
+    }
+
+    private void addNotification(String key, String[] n, long when) {
+        String pkg = n[0], title = n[1], text = n[2], cat = n[3];
+        String app = MediaWatcher.label(ctx, pkg);
+        synchronized (notifs) {
+            String sig = title + "|" + text;
+            if (sig.equals(notifSeen.get(key))) return;     // apps re-post the same notification
+            if (notifSeen.size() > 300) notifSeen.clear();
+            notifSeen.put(key, sig);
+            notifApps.put(pkg, new String[] { app, cat });
+            if (notifRead()) {
+                notifs.addFirst(obj("app", app, "pkg", pkg, "title", title, "text", text, "ts", when / 1000.0));
+                while (notifs.size() > 40) notifs.removeLast();
+            }
+        }
+        if (notifPopups() && popupFor(pkg, cat) && device != null) {
+            String head = android.app.Notification.CATEGORY_CALL.equals(cat) ? "Call"
+                : android.app.Notification.CATEGORY_MISSED_CALL.equals(cat) ? "Missed call" : app;
+            deviceSend("NOTIF:" + oledField(head, 14) + "|" + oledField(title, 40) + "|" + oledField(text, 120));
+        }
+        emitPhone();
+    }
+
+    JSONObject phoneSnapshot() {
+        JSONArray apps = new JSONArray();
+        synchronized (notifs) {
+            for (java.util.Map.Entry<String, String[]> e : notifApps.entrySet())
+                apps.put(obj("pkg", e.getKey(), "app", e.getValue()[0], "on", popupFor(e.getKey(), e.getValue()[1])));
+        }
+        JSONArray sug = new JSONArray();
+        for (Phone.Match x : callSuggest) sug.put(obj("name", x.name, "number", x.number));
+        return obj("call_list", callList(), "suggest", sug, "suggest_for", callSuggestFor,
+            "can_call", Phone.canCall(ctx), "can_contacts", Phone.canReadContacts(ctx),
+            "notif_access", MediaWatcher.hasAccess(ctx), "notif_read", notifRead(), "notif_popups", notifPopups(),
+            "apps", apps, "count", notifs.size());
+    }
+
+    void emitPhone() { emit(obj("t", "phone", "phone", phoneSnapshot())); }
+
+    // ------------------------------------------------------------------ music
+    void setKeychainMode(String mode, boolean tellKeychain) {
+        mode = "music".equals(mode) ? "music" : "ai";
+        prefs.edit().putString("kc_mode", mode).apply();
+        if (tellKeychain) deviceSend("MODE:" + mode);
+        log("music", "keychain mode: " + ("music".equals(mode) ? "music player" : "AI assistant"), "info");
+        emit(obj("t", "kc_mode", "mode", mode));
+    }
+
+    JSONObject musicSnapshot() {
+        try {
+            return new JSONObject(music.toString()).put("access", MediaWatcher.hasAccess(ctx)).put("mode", keychainMode());
+        } catch (Exception e) { return obj("active", false); }
+    }
+
+    byte[] artJpeg() { return artJpeg; }
+
+    /** One ordered background lane for music updates: they write to the keychain socket, which Android forbids on the UI thread. */
+    private final ExecutorService musicQ = Executors.newSingleThreadExecutor();
+
+    /** Called by MediaWatcher (on the UI thread) whenever the song, its state or its position changes (null = no player). */
+    void setNowPlaying(NowPlaying np) {
+        musicQ.execute(() -> {
+            try { applyNowPlaying(np); } catch (Exception e) { log("music", "update failed: " + e, "warn"); }
+        });
+    }
+
+    private synchronized void applyNowPlaying(NowPlaying np) {
+        JSONObject m;
+        if (np == null || (np.title.isEmpty() && np.artist.isEmpty())) {
+            m = obj("active", false);
+            if (artBits != null || artJpeg != null) { artBits = null; artJpeg = null; artKey = ""; artVersion++; }
+        } else {
+            if (np.art == null && !np.artUri.isEmpty()) np.art = loadArt(np.artUri);
+            // players often send the title first and the cover a moment later: re-check when the cover shows up
+            String key = np.pkg + "|" + np.title + "|" + np.album + "|" + (np.art != null);
+            if (!key.equals(artKey)) {
+                artKey = key;
+                if (np.art != null) {
+                    artJpeg = jpeg(np.art, 320);
+                    artBits = ditherCover(np.art);
+                } else {
+                    artJpeg = null;
+                    artBits = null;
+                }
+                artVersion++;
+                KeychainServer.Conn d = device;
+                if (d != null) d.sendFrame(0x2, artBits != null ? artFrame(artBits) : new byte[] { 0x03 });  // 0x03 alone = no cover
+                if (!np.title.isEmpty()) log("music", "now playing: " + np.title + (np.artist.isEmpty() ? "" : " - " + np.artist) + " (" + np.app + ")", "info");
+            }
+            m = obj("active", true, "title", np.title, "artist", np.artist, "album", np.album, "app", np.app,
+                "playing", np.playing, "position_ms", np.positionMs, "duration_ms", np.durationMs,
+                "at", System.currentTimeMillis(), "art", artJpeg != null, "art_version", artVersion);
+        }
+        music = m;
+        emit(obj("t", "music", "music", musicSnapshot()));
+        String line = npLine();
+        if (!line.equals(lastNpLine)) { lastNpLine = line; deviceSend(line); }
+    }
+
+    /** NP:<playing>|<pos ms>|<duration ms>|<app>|<title>|<artist>   ("NP:" alone = nothing playing) */
+    private String npLine() {
+        JSONObject m = music;
+        if (!m.optBoolean("active")) return "NP:";
+        long pos = m.optLong("position_ms");
+        if (m.optBoolean("playing")) pos += System.currentTimeMillis() - m.optLong("at");
+        return "NP:" + (m.optBoolean("playing") ? 1 : 0) + "|" + (pos / 1000 * 1000) + "|" + m.optLong("duration_ms") + "|"
+            + oledField(m.optString("app"), 16) + "|" + oledField(m.optString("title"), 60) + "|" + oledField(m.optString("artist"), 60);
+    }
+
+    private static String oledField(String s, int max) {
+        String t = Text.oledSafe(Text.hasDevanagari(s) ? Text.romanize(s) : s, max).replace('|', '/').replace('\n', ' ');
+        return t.isEmpty() && !s.isEmpty() ? "?" : t;
+    }
+
+    private static byte[] artFrame(byte[] bits) {
+        byte[] f = new byte[1 + bits.length];
+        f[0] = 0x03;
+        System.arraycopy(bits, 0, f, 1, bits.length);
+        return f;
+    }
+
+    /** Cover given as a link (content://, file://, android.resource:// or http[s]://). Runs on the music lane, never the UI thread. */
+    private android.graphics.Bitmap loadArt(String uri) {
+        java.io.InputStream in = null;
+        try {
+            android.net.Uri u = android.net.Uri.parse(uri);
+            String scheme = u.getScheme() == null ? "" : u.getScheme();
+            if (scheme.startsWith("http")) {
+                java.net.HttpURLConnection h = (java.net.HttpURLConnection) new java.net.URL(uri).openConnection();
+                h.setConnectTimeout(4000);
+                h.setReadTimeout(6000);
+                in = h.getInputStream();
+            } else {
+                in = ctx.getContentResolver().openInputStream(u);
+            }
+            byte[] data = readAll(in, 4 << 20);
+            android.graphics.BitmapFactory.Options o = new android.graphics.BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, o);
+            o.inSampleSize = 1;
+            while (Math.min(o.outWidth, o.outHeight) / (o.inSampleSize * 2) >= 320) o.inSampleSize *= 2;
+            o.inJustDecodeBounds = false;
+            return android.graphics.BitmapFactory.decodeByteArray(data, 0, data.length, o);
+        } catch (Throwable e) {
+            log("music", "couldn't load the cover: " + e.getClass().getSimpleName(), "info");
+            return null;
+        } finally {
+            try { if (in != null) in.close(); } catch (Exception ignored) { }
+        }
+    }
+
+    private static byte[] readAll(java.io.InputStream in, int max) throws java.io.IOException {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        byte[] buf = new byte[16384];
+        for (int n; (n = in.read(buf)) > 0; ) {
+            o.write(buf, 0, n);
+            if (o.size() > max) throw new java.io.IOException("cover too big");
+        }
+        return o.toByteArray();
+    }
+
+    private static byte[] jpeg(android.graphics.Bitmap src, int size) {
+        try {
+            android.graphics.Bitmap b = android.graphics.Bitmap.createScaledBitmap(src, size, size, true);
+            java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+            b.compress(android.graphics.Bitmap.CompressFormat.JPEG, 85, o);
+            return o.toByteArray();
+        } catch (Exception e) { return null; }
+    }
+
+    /**
+     * Album cover -> 64x64 black/white for the OLED (the screen's full height).
+     * Centre crop, smooth step-down scaling, contrast stretch, light sharpening, then
+     * Atkinson dithering (the classic 1-bit Macintosh look): it keeps edges and dark
+     * areas clean where Floyd-Steinberg turns a small cover into noise.
+     * Packed MSB-first, 8 bytes per row (Adafruit drawBitmap format) = 512 bytes.
+     */
+    static byte[] ditherCover(android.graphics.Bitmap src) {
+        final int N = 64;
+        int w = src.getWidth(), h = src.getHeight(), side = Math.min(w, h);
+        android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(src, (w - side) / 2, (h - side) / 2, side, side);
+        while (b.getWidth() / 2 >= N * 2) b = android.graphics.Bitmap.createScaledBitmap(b, b.getWidth() / 2, b.getWidth() / 2, true);
+        b = android.graphics.Bitmap.createScaledBitmap(b, N, N, true);
+
+        float[] g = new float[N * N];
+        for (int y = 0; y < N; y++) {
+            for (int x = 0; x < N; x++) {
+                int p = b.getPixel(x, y);
+                g[y * N + x] = 0.299f * ((p >> 16) & 0xff) + 0.587f * ((p >> 8) & 0xff) + 0.114f * (p & 0xff);
+            }
+        }
+        // sharpen: g + 1.1 * (g - blur3x3), ignoring tiny differences
+        float[] s = g.clone();
+        for (int y = 1; y < N - 1; y++) {
+            for (int x = 1; x < N - 1; x++) {
+                int i = y * N + x;
+                float blur = (4 * g[i] + 2 * (g[i - 1] + g[i + 1] + g[i - N] + g[i + N])
+                    + g[i - N - 1] + g[i - N + 1] + g[i + N - 1] + g[i + N + 1]) / 16f;
+                float d = g[i] - blur;
+                if (Math.abs(d) > 2) s[i] = g[i] + 1.1f * d;
+            }
+        }
+        float[] sorted = s.clone();
+        java.util.Arrays.sort(sorted);
+        float lo = sorted[(int) (N * N * 0.02)], hi = sorted[(int) (N * N * 0.98)];
+        float span = Math.max(24, hi - lo);
+        for (int i = 0; i < s.length; i++) s[i] = Math.max(0, Math.min(255, (s[i] - lo) * 255f / span));
+
+        byte[] out = new byte[N * N / 8];
+        final int[][] spread = { {1, 0}, {2, 0}, {-1, 1}, {0, 1}, {1, 1}, {0, 2} };   // Atkinson: 6 x 1/8 of the error
+        for (int y = 0; y < N; y++) {
+            for (int x = 0; x < N; x++) {
+                int i = y * N + x;
+                float old = s[i];
+                boolean on = old >= 128;
+                if (on) out[y * (N / 8) + x / 8] |= (byte) (0x80 >> (x & 7));
+                float e = (old - (on ? 255 : 0)) / 8f;
+                for (int[] d : spread) {
+                    int X = x + d[0], Y = y + d[1];
+                    if (X >= 0 && X < N && Y < N) s[Y * N + X] += e;
+                }
+            }
+        }
+        return out;
     }
 
     // ------------------------------------------------------------------ replay diagnostic
@@ -843,7 +1417,7 @@ final class Brain {
             "stt_mode", cloudStt() ? "cloud" : "offline");
         JSONObject m;
         synchronized (metrics) { try { m = new JSONObject(metrics.toString()); } catch (Exception e) { m = new JSONObject(); } }
-        return obj("server", server, "device", dev, "pipeline", pipeline, "last_note", lastNote == null ? JSONObject.NULL : lastNote,
+        return obj("phone", phoneSnapshot(), "music", musicSnapshot(), "server", server, "device", dev, "pipeline", pipeline, "last_note", lastNote == null ? JSONObject.NULL : lastNote,
             "mic", mic, "metrics", m, "counts", obj("notes", store.notesRaw().length(), "chat", store.chatCount()));
     }
 }

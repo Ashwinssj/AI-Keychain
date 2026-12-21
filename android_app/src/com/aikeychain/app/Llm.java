@@ -30,6 +30,27 @@ final class Llm {
       + "and contain small mistakes; infer intent. Reply in plain text only: no markdown, no emojis. Keep replies "
       + "short (1-3 sentences, under ~300 characters) unless asked for more.";
 
+    /** Lets chat trigger phone actions: the model answers with one line of JSON instead of text. */
+    static final String PHONE_ACTIONS =
+        " You can also act on the user's phone. (1) If the LATEST message asks you to call or phone someone (in any "
+      + "language, e.g. 'call Rahul', 'mummy ko call karo', 'aaila phone lav'), reply with ONLY one line of JSON and "
+      + "nothing else: {\"action\":\"call\",\"who\":\"<the person's name, relation or number in Latin letters>\","
+      + "\"alt\":[\"<other spellings of THAT SAME name, its Devanagari form, or the same family word in English, Hindi "
+      + "and Marathi - never other people>\"]}. "
+      + "In 'who' drop grammar endings: Marathi 'aaila' or 'आईला' = 'Aai' (+'la'), 'Rahulla' = 'Rahul'; Hindi "
+      + "'mummy ko' = 'Mummy', 'Rahul ne' = 'Rahul'. Example: {\"action\":\"call\",\"who\":\"Aai\",\"alt\":[\"आई\",\"Mom\",\"Mummy\",\"Maa\"]}. "
+      + "(2) If the LATEST message asks anything about their phone notifications, messages, chats, texts, missed calls "
+      + "or emails (e.g. 'any new messages?', 'what did Priya send me on WhatsApp?', 'did anyone call?', 'read my "
+      + "notifications'), reply with ONLY: {\"action\":\"notifications\",\"about\":\"<person or app to focus on, or "
+      + "empty>\"} - the phone then looks them up. Never pretend to call or to read messages yourself; for everything "
+      + "else answer normally.";
+
+    static final String NOTIF_PROMPT =
+        "You are the assistant in a tiny AI keychain with a 128x64 monochrome OLED. Below are the user's recent phone "
+      + "notifications, newest first. Answer the user's question about them in plain text (no markdown, no emojis), "
+      + "at most 3 short sentences (under ~300 characters): say who or which app and the gist. If nothing matches, "
+      + "say so. Never invent anything that is not in the list.";
+
     static final class Result {
         final String text, error;
         final boolean ok;
@@ -72,10 +93,26 @@ final class Llm {
     }
 
     Result chat(List<JSONObject> history, String message, String lang) throws Exception {
-        JSONArray msgs = new JSONArray().put(msg("system", CHAT_PROMPT + languageRules(lang)));
+        return chat(history, message, lang, "");
+    }
+
+    /** callList: "Chinmay Joshi; Sunita Patil (also called: Aai, Mummy)" - the only people the user calls. */
+    Result chat(List<JSONObject> history, String message, String lang, String callList) throws Exception {
+        String calls = callList == null || callList.isEmpty() ? " The user's call list is empty."
+            : " The user's call list (the only people they call): " + callList + ". When they ask to call someone, "
+            + "put the matching name from this list in 'who', exactly as written there, even if speech-to-text "
+            + "spelled it differently (e.g. 'Chino' -> 'Chinmay'). If the person they named is NOT on the list, put "
+            + "exactly the name they said in 'who' - never swap in a different person from the list.";
+        JSONArray msgs = new JSONArray().put(msg("system", CHAT_PROMPT + PHONE_ACTIONS + calls + languageRules(lang)));
         for (JSONObject m : history) msgs.put(msg(m.optString("role"), m.optString("content")));
         msgs.put(msg("user", message));
         return complete(msgs, 450, 0.6, 45000, model);
+    }
+
+    Result notifications(String list, String question, String lang) throws Exception {
+        JSONArray msgs = new JSONArray().put(msg("system", NOTIF_PROMPT + languageRules(lang)))
+            .put(msg("user", "Notifications:\n" + list + "\n\nQuestion: " + question));
+        return complete(msgs, 400, 0.3, 45000, model);
     }
 
     Result ping() throws Exception {
@@ -83,10 +120,20 @@ final class Llm {
     }
 
     /** Speech-to-text of a WAV recording from the keychain mic (NVIDIA omni model). */
-    Result transcribe(byte[] wav, String lang) throws Exception { return transcribe(wav, lang, ""); }
+    Result transcribe(byte[] wav, String lang) throws Exception { return transcribe(wav, lang, "", ""); }
+
+    Result transcribe(byte[] wav, String lang, String prior) throws Exception { return transcribe(wav, lang, prior, ""); }
+
+    /** hints: names the speaker may say (the call list), so they come out spelled right. */
+    static String namesHint(String hints) {
+        return hints == null || hints.trim().isEmpty() ? "" : " Names the speaker may say: " + hints.trim()
+            + ". When you hear one of them, spell it exactly like that; never write a name that wasn't spoken.";
+    }
 
     /** Speech-to-text with Google Gemini (optional key); used first when a key is set. */
-    Result geminiTranscribe(byte[] wav, String lang, String prior) {
+    Result geminiTranscribe(byte[] wav, String lang, String prior) { return geminiTranscribe(wav, lang, prior, ""); }
+
+    Result geminiTranscribe(byte[] wav, String lang, String prior, String hints) {
         long t0 = System.currentTimeMillis();
         HttpURLConnection c = null;
         try {
@@ -99,7 +146,7 @@ final class Llm {
                     + "Write Hindi and Marathi in Devanagari script and English in Latin letters.";
             }
             ins += " Output only the exact words spoken, with no quotes, labels or explanation. If there is no clear "
-                + "speech, output nothing. Never guess or invent words.";
+                + "speech, output nothing. Never guess or invent words." + namesHint(hints);
             if (prior != null && !prior.trim().isEmpty()) {
                 String tail = prior.length() > 200 ? prior.substring(prior.length() - 200) : prior;
                 ins += " This audio continues a recording whose earlier part was: \"" + tail.replace("\"", "'")
@@ -148,9 +195,9 @@ final class Llm {
     }
 
     /** @param prior words already transcribed earlier in the same recording (context only). */
-    Result transcribe(byte[] wav, String lang, String prior) throws Exception {
+    Result transcribe(byte[] wav, String lang, String prior, String hints) throws Exception {
         if (!geminiKey.isEmpty()) {
-            Result g = geminiTranscribe(wav, lang, prior);
+            Result g = geminiTranscribe(wav, lang, prior, hints);
             if (g.ok) return g;
             android.util.Log.i("AIKC", "[stt] " + g.error + " - falling back to the NVIDIA speech model");
         }
@@ -172,7 +219,8 @@ final class Llm {
                     + "Write Hindi and Marathi in Devanagari script (for example: नमस्ते, आप कैसे हैं? / नमस्कार, तुम्ही कसे आहात?) "
                     + "and English in Latin letters.";
         }
-        system += " Output only the exact transcript, with no quotes or explanation. If there is no clear speech, output nothing.";
+        system += " Output only the exact transcript, with no quotes or explanation. If there is no clear speech, output nothing."
+            + namesHint(hints);
         if (prior != null && !prior.trim().isEmpty()) {
             String tail = prior.length() > 200 ? prior.substring(prior.length() - 200) : prior;
             system += " This audio continues a recording whose earlier part was: \"" + tail.replace("\"", "'")

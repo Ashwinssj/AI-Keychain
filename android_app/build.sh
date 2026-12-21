@@ -20,8 +20,8 @@ export JAVA_HOME="$TOOLS/jdk"
 export PATH="$JAVA_HOME/bin:$PATH"
 LIBS="$TOOLS/libs"                       # vosk-android + jna (classes.jar + arm64 .so)
 MODEL="${VOSK_MODEL:-$HOME/vosk-model-small-en-us-0.15}"
-VERSION_CODE=3
-VERSION_NAME=2.1
+VERSION_CODE=10
+VERSION_NAME=2.5.1
 
 rm -rf build
 mkdir -p build/gen build/classes build/dex build/assets/web build/lib/arm64-v8a

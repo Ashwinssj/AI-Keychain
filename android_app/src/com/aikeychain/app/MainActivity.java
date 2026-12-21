@@ -280,6 +280,37 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface public String version() { return "2.0"; }
 
+        @JavascriptInterface public boolean musicAccess() { return MediaWatcher.hasAccess(MainActivity.this); }
+
+        /** Opens Android's contact picker; the chosen number goes on the call list. */
+        @JavascriptInterface public void pickContact() {
+            ui.post(() -> {
+                try {
+                    startActivityForResult(new Intent(Intent.ACTION_PICK,
+                        android.provider.ContactsContract.CommonDataKinds.Phone.CONTENT_URI), 43);
+                } catch (Exception e) {
+                    toast("No contacts app found");
+                }
+            });
+        }
+
+        /** Android's own Allow / Don't allow dialog for calls + contacts (AI Chat "call Rahul"). */
+        @JavascriptInterface public void requestPhonePerms() {
+            ui.post(() -> requestPermissions(new String[] {
+                android.Manifest.permission.CALL_PHONE, android.Manifest.permission.READ_CONTACTS }, 42));
+        }
+
+        @JavascriptInterface public void openMusicAccess() {
+            ui.post(() -> {
+                try {
+                    startActivity(new Intent("android.settings.ACTION_NOTIFICATION_LISTENER_SETTINGS"));
+                    toast("Turn on AI Keychain to show and control your music");
+                } catch (Exception e) {
+                    toast("Open Settings > Apps > Special access > Notification access");
+                }
+            });
+        }
+
         @JavascriptInterface public void copy(String text) {
             ui.post(() -> {
                 ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
@@ -293,6 +324,29 @@ public class MainActivity extends Activity {
     public void onBackPressed() {
         if (web.canGoBack()) web.goBack();
         else super.onBackPressed();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != 43 || resultCode != RESULT_OK || data == null || data.getData() == null) return;
+        String[] cols = { android.provider.ContactsContract.CommonDataKinds.Phone.DISPLAY_NAME,
+            android.provider.ContactsContract.CommonDataKinds.Phone.NUMBER };
+        try (android.database.Cursor c = getContentResolver().query(data.getData(), cols, null, null, null)) {
+            if (c != null && c.moveToFirst()) {
+                String name = c.getString(0), number = c.getString(1);
+                String err = Brain.get(this).callListAdd(name, number, "");
+                toast(err == null ? "Added " + name + " to the call list" : err);
+            }
+        } catch (Exception e) {
+            toast("Couldn't read that contact");
+        }
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] results) {
+        super.onRequestPermissionsResult(requestCode, permissions, results);
+        if (requestCode == 42) Brain.get(this).emitPhone();     // the Settings card updates itself
     }
 
     @Override

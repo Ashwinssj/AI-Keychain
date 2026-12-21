@@ -17,6 +17,8 @@ const S = {
 const MOODS = ["Neutral", "Happy", "Curious", "Annoyed", "Sad", "Sleepy"];
 const SCREEN_HINTS = {
   BOOT: "Keychain is starting up…",
+  CHOICE: "D7 = call · D6 = next match · D10 = cancel",
+  MUSIC: "D6 = previous · D7 = play/pause · D10 = next · hold D10 = status card (switch mode there)",
   HOME: "D6 = record a meeting · D7 = AI chat · D10 = status · hold D10 = next mood",
   INFO: "Any button goes back to the eyes",
   REC: "Recording the meeting · D6 = pause/resume · hold D6 = finish · hold D10 3 s = discard",
@@ -28,7 +30,7 @@ const SCREEN_HINTS = {
   SLEEP: "Any button wakes the keychain",
 };
 const SCREEN_NAMES = {
-  BOOT: "Booting", HOME: "Home · eyes", INFO: "Status card", REC: "Recording meeting", THINKING: "Thinking",
+  BOOT: "Booting", CHOICE: "Confirm call", MUSIC: "Music", HOME: "Home · eyes", INFO: "Status card", REC: "Recording meeting", THINKING: "Thinking",
   REPLY: "Notes summary", CHAT: "AI Chat", CHAT_REC: "Chat · talking", ERROR: "Message", SLEEP: "Sleeping",
 };
 
@@ -138,7 +140,9 @@ function handle(m) {
       S.server = m.server; S.device = m.device || {}; S.deviceAt = Date.now();
       S.pipeline = m.pipeline || S.pipeline; S.mic = m.mic || {}; S.lastNote = m.last_note;
       S.events = m.events || [];
-      renderDevice(); renderPipeline(); renderMic(); renderLog();
+      S.music = m.music || null; S.musicAt = Date.now();
+      S.phone = m.phone || null; renderPhone();
+      renderDevice(); renderPipeline(); renderMic(); renderLog(); renderMusic();
       $("#about").textContent = `Server v${m.server.version} · model ${m.server.model}`;
       break;
     case "device": S.device = m.device; S.deviceAt = Date.now(); renderDevice(); break;
@@ -155,6 +159,9 @@ function handle(m) {
       break;
     case "pong": break;
     case "error": toast(m.msg, true); break;
+    case "music": S.music = m.music; S.musicAt = Date.now(); renderMusic(); break;
+    case "phone": S.phone = m.phone; renderPhone(); break;
+    case "kc_mode": if (S.music) S.music.mode = m.mode; renderMusic(); break;
     case "toast": toast(m.msg); break;
   }
 }
@@ -187,6 +194,7 @@ function updateOverlay() {
   const fresh = Date.now() - S.lastFrameAt < 2500;
   let text = "";
   if (!S.wsOk) text = "Connecting to the phone server…";
+  else if (!S.device.connected && S.device.off) text = "Keychain is switched off — hold its BOOT button for 1 s";
   else if (!S.device.connected) text = "Keychain offline — power it on near this phone";
   else if (!$("#mirrorToggle").checked) text = "Live mirror is off";
   else if (!fresh) text = "Waiting for the screen…";
@@ -204,7 +212,7 @@ function renderDevice() {
   const d = S.device || {};
   setPill("#pillDevice", d.connected ? "on" : "off");
   const screen = d.screen || (d.connected ? "HOME" : "");
-  $("#chipScreen").textContent = d.connected ? (SCREEN_NAMES[screen] || screen) : "offline";
+  $("#chipScreen").textContent = d.connected ? (SCREEN_NAMES[screen] || screen) : d.off ? "switched off" : "offline";
   $("#chipMood").textContent = `mood ${MOODS[d.mood] ?? "—"}`;
   $("#remoteHint").textContent = d.connected ? (SCREEN_HINTS[screen] || "") : "Keychain offline — buttons disabled";
   $$(".rbtn").forEach((b) => (b.disabled = !d.connected));
@@ -302,6 +310,185 @@ $("#moods").addEventListener("click", (e) => {
   const b = e.target.closest("button[data-mood]");
   if (b && wsSend({ t: "mood", v: Number(b.dataset.mood) })) toast(`Mood: ${MOODS[b.dataset.mood]}`);
 });
+
+/* ------------------------------------------------------------------ music + keychain mode */
+const NATIVE_MUSIC = typeof window.AndroidBridge !== "undefined" && typeof AndroidBridge.openMusicAccess === "function";
+function mmss(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+let artShown = -1;
+function renderMusic() {
+  const m = S.music;
+  const supported = !!m;                       // only the phone brain can see the phone's music
+  $("#modeCard").hidden = !supported;
+  $("#musicCard").hidden = !supported;
+  if (!supported) return;
+  const mode = m.mode || "ai";
+  $$("#modeSeg button").forEach((b) => b.classList.toggle("on", b.dataset.mode === mode));
+  $("#modeHint").textContent = mode === "music" ? "keychain shows your music" : "eyes, notes and chat";
+  const card = $("#musicCard");
+  card.classList.toggle("idle", !m.active);
+  $("#musicAccess").hidden = !!m.access;
+  $("#musicApp").textContent = m.active ? (m.app || "Music") : "Music";
+  $("#musicTitle").textContent = m.active ? (m.title || "Unknown title") : (m.access ? "Nothing playing" : "Music access is off");
+  $("#musicArtist").textContent = m.active ? (m.artist || "") : (m.access ? "Play a song on this phone" : "Allow it below");
+  $("#musicToggle").textContent = m.active && m.playing ? "⏸" : "▶";
+  const art = $("#musicArt");
+  if (m.active && m.art) {
+    if (artShown !== m.art_version) {
+      artShown = m.art_version;
+      art.innerHTML = `<img alt="Album art" src="/api/music/art.jpg?v=${m.art_version}">`;
+    }
+  } else if (artShown !== -2) {
+    artShown = -2;
+    art.innerHTML = "<span>♪</span>";
+  }
+  art.classList.toggle("spin", !!(m.active && m.playing && !m.art));
+  tickMusic();
+}
+function tickMusic() {
+  const m = S.music;
+  if (!m || !m.active) { $("#musicBar").style.width = "0"; $("#musicPos").textContent = "0:00"; $("#musicDur").textContent = "0:00"; return; }
+  let pos = m.position_ms || 0;
+  if (m.playing) pos += Date.now() - S.musicAt;
+  const dur = m.duration_ms || 0;
+  if (dur) pos = Math.min(pos, dur);
+  $("#musicBar").style.width = dur ? `${(pos / dur) * 100}%` : "0";
+  $("#musicPos").textContent = mmss(pos);
+  $("#musicDur").textContent = dur ? mmss(dur) : "--:--";
+}
+setInterval(tickMusic, 500);
+$("#modeSeg").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-mode]");
+  if (b) wsSend({ t: "kc_mode", mode: b.dataset.mode });
+});
+$("#musicCard").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-media]");
+  if (b) wsSend({ t: "media", a: b.dataset.media });
+});
+$("#musicAllow").addEventListener("click", () => {
+  if (NATIVE_MUSIC) AndroidBridge.openMusicAccess();
+  else toast("Open the AI Keychain app on the phone to allow music access", true);
+});
+document.addEventListener("visibilitychange", () => {
+  if (!document.hidden && S.music && !S.music.access) api("/api/music").then((m) => { S.music = m; S.musicAt = Date.now(); renderMusic(); }).catch(() => {});
+});
+
+/* ------------------------------------------------------------------ phone actions */
+const NATIVE_PHONE = typeof window.AndroidBridge !== "undefined" && typeof AndroidBridge.requestPhonePerms === "function";
+function renderPhone() {
+  const p = S.phone;
+  $("#phoneCard").hidden = !p;                 // only the phone brain can act on the phone
+  if (!p) return;
+  const calls = p.can_call && p.can_contacts;
+  $("#callState").textContent = calls ? "Calls: allowed" : "Calls: not allowed yet";
+  $("#callState").className = calls ? "ok" : "";
+  $("#allowCalls").hidden = calls;
+  $("#notifRead").checked = !!p.notif_read;
+  $("#notifPopups").checked = !!p.notif_popups;
+  $("#notifRead").disabled = $("#notifPopups").disabled = !p.notif_access;
+  $("#notifNote").innerHTML = p.notif_access
+    ? "Uses the notification access you gave for music. Notifications stay in the phone's memory only. When you ask AI Chat about them, the recent ones are sent to the AI to write the answer."
+    : "Needs <b>notification access</b> first: Device tab → Music card → <b>Allow music access</b>.";
+  renderCallList(p.call_list || []);
+  renderCallSuggest(p.suggest || [], p.suggest_for || "");
+  const box = $("#notifApps");
+  box.innerHTML = "";
+  if (p.notif_popups && (p.apps || []).length) {
+    const label = document.createElement("p");
+    label.className = "hint";
+    label.textContent = "Pop-ups from (tap to switch an app on or off):";
+    box.appendChild(label);
+    for (const a of p.apps) {
+      const b = document.createElement("button");
+      b.textContent = a.app;
+      b.className = a.on ? "on" : "";
+      b.addEventListener("click", () => wsSend({ t: "notif_app", pkg: a.pkg, on: !a.on }));
+      box.appendChild(b);
+    }
+  }
+}
+function renderCallList(list) {
+  const ul = $("#callList");
+  if (document.activeElement && ul.contains(document.activeElement)) return;   // don't redraw while typing a nickname
+  ul.innerHTML = "";
+  if (!list.length) {
+    const li = document.createElement("li");
+    li.className = "empty";
+    li.textContent = "Nobody yet - AI Chat can't call anyone until you add people here.";
+    ul.appendChild(li);
+    return;
+  }
+  for (const e of list) {
+    const li = document.createElement("li");
+    const who = document.createElement("div");
+    who.className = "who";
+    const b = document.createElement("b"); b.textContent = e.name;
+    const sm = document.createElement("small"); sm.textContent = e.number;
+    who.append(b, sm);
+    const del = document.createElement("button");
+    del.className = "del"; del.textContent = "✕"; del.title = "Remove from the call list";
+    del.addEventListener("click", () => wsSend({ t: "call_list", op: "del", number: e.number }));
+    const nick = document.createElement("input");
+    nick.placeholder = "Nickname: how you say it (Aai, Mummy...)";
+    nick.value = e.nick || "";
+    nick.maxLength = 60;
+    nick.addEventListener("change", () => wsSend({ t: "call_list", op: "nick", number: e.number, nick: nick.value }));
+    li.append(who, del, nick);
+    ul.appendChild(li);
+  }
+}
+let suggestSeen = "";
+function renderCallSuggest(list, said) {
+  const box = $("#callSuggest");
+  box.hidden = !list.length;
+  box.innerHTML = "";
+  if (!list.length) return;
+  const key = said + list.map((s) => s.number).join();
+  if (key !== suggestSeen) {                       // tell the user once, wherever they are in the app
+    suggestSeen = key;
+    toast(`${said} isn't on your call list - Settings > Phone actions to add`);
+  }
+  const p = document.createElement("p");
+  p.innerHTML = `You asked to call <b></b>. Not on your call list. Add from your contacts?`;
+  p.querySelector("b").textContent = said;
+  box.appendChild(p);
+  for (const s of list) {
+    const row = document.createElement("div");
+    row.className = "row";
+    const label = document.createElement("span");
+    label.textContent = `${s.name} · ${s.number}`;
+    const add = document.createElement("button");
+    add.className = "btn primary";
+    add.textContent = "Add";
+    add.addEventListener("click", () => wsSend({ t: "call_list", op: "add", name: s.name, number: s.number, nick: said }));
+    row.append(label, add);
+    box.appendChild(row);
+  }
+  const no = document.createElement("button");
+  no.className = "btn";
+  no.textContent = "Not now";
+  no.addEventListener("click", () => wsSend({ t: "call_list", op: "dismiss" }));
+  box.appendChild(no);
+}
+$("#pickContact").addEventListener("click", () => {
+  if (typeof window.AndroidBridge !== "undefined" && typeof AndroidBridge.pickContact === "function") AndroidBridge.pickContact();
+  else toast("Open the AI Keychain app on the phone to pick contacts", true);
+});
+$("#callForm").addEventListener("submit", (ev) => {
+  ev.preventDefault();
+  const number = $("#callNumber").value.trim();
+  if (!number) { toast("Enter a phone number", true); return; }
+  wsSend({ t: "call_list", op: "add", name: $("#callName").value.trim(), number, nick: $("#callNick").value.trim() });
+  $("#callName").value = $("#callNumber").value = $("#callNick").value = "";
+});
+$("#allowCalls").addEventListener("click", () => {
+  if (NATIVE_PHONE) AndroidBridge.requestPhonePerms();
+  else toast("Open the AI Keychain app on the phone to allow calls", true);
+});
+$("#notifRead").addEventListener("change", (e) => wsSend({ t: "phone_set", key: "notif_read", on: e.target.checked }));
+$("#notifPopups").addEventListener("change", (e) => wsSend({ t: "phone_set", key: "notif_popups", on: e.target.checked }));
 
 /* ------------------------------------------------------------------ pipeline */
 const STEPS = ["listening", "transcribing", "thinking", "reply"];

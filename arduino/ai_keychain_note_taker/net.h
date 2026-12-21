@@ -28,6 +28,7 @@ String serverHost();
 uint32_t linkChanges();        // increments on every connect/disconnect
 
 bool sendText(const char* text);                 // queued, false if full
+void shutdown(const char* reason);               // power off: say BYE, close the link, radio off
 bool sendAudio(const int16_t* pcm, size_t samples);
 bool poll(String& out);                          // next message from the server
 
@@ -41,6 +42,9 @@ DeviceStatus& status();
 bool addNetwork(const String& ssid, const String& pass);
 bool removeNetwork(const String& ssid);   // refuses to remove the last one
 String networkList();                     // "home, phone-hotspot"
+const uint8_t* musicArt();                // 64x64 1-bit album art (8 bytes per row, MSB first)
+uint32_t musicArtVersion();               // changes whenever new art arrives
+bool musicHasArt();                       // false = no cover for this song (show the note icon)
 void rescan();                            // drop the current network and pick the best again
 void useNetwork(const String& ssid);      // stick to this saved network ("" = automatic, strongest)
 String preferredNetwork();                // "" when automatic

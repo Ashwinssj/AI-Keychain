@@ -9,6 +9,7 @@
 #include <Arduino.h>
 
 namespace Audio {
+void shutdown();                 // power off: stop the mic task and the I2S clock (mic sleeps)
 void begin();
 void start();            // begin streaming a new utterance
 void stop();             // stop streaming

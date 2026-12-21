@@ -145,9 +145,16 @@ final class Store {
     }
 
     synchronized void chatAdd(String role, String content, String source) throws Exception {
+        chatAdd(role, content, source, null);
+    }
+
+    /** action: the phone action behind an assistant message (the AI sees that instead of the text). */
+    synchronized void chatAdd(String role, String content, String source, JSONObject action) throws Exception {
         JSONObject all = chatAll();
-        all.getJSONArray("messages").put(new JSONObject().put("id", newId()).put("ts", now()).put("role", role)
-            .put("content", content.trim()).put("source", source).put("topic", all.optInt("topic", 1)));
+        JSONObject m = new JSONObject().put("id", newId()).put("ts", now()).put("role", role)
+            .put("content", content.trim()).put("source", source).put("topic", all.optInt("topic", 1));
+        if (action != null) m.put("action", action);
+        all.getJSONArray("messages").put(m);
         writeFile(chatFile, all.toString(2));
     }
 

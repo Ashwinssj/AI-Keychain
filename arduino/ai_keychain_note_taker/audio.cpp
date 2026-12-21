@@ -13,6 +13,7 @@ volatile bool gPaused = false;
 volatile uint32_t gSamples = 0;
 volatile uint8_t gLevel = 0;
 volatile uint32_t gDrops = 0;
+volatile bool gHalt = false, gHalted = false;
 
 
 int32_t gPrevIn = 0, gPrevOut = 0;           // DC-blocking filter state
@@ -30,6 +31,7 @@ void micTask(void*) {
   static int32_t raw[kFrames];
   static int16_t pcm[kFrames];
   for (;;) {
+    if (gHalt) { gHalted = true; vTaskDelay(portMAX_DELAY); continue; }
     size_t bytes = 0;
     if (i2s_read(kPort, raw, sizeof(raw), &bytes, pdMS_TO_TICKS(100)) != ESP_OK || bytes == 0) continue;
     int n = bytes / 4;
@@ -91,6 +93,18 @@ void start() {
   gActive = true;
 }
 void stop() { gActive = false; gPaused = false; }
+
+void shutdown() {
+  gActive = false;
+  gHalt = true;
+  uint32_t t0 = millis();
+  while (!gHalted && millis() - t0 < 400) delay(5);   // the task wakes from i2s_read within 100 ms
+  i2s_driver_uninstall(kPort);
+  pinMode(PIN_I2S_SCK, OUTPUT);
+  digitalWrite(PIN_I2S_SCK, LOW);                     // no clock -> INMP441 sleep mode
+  pinMode(PIN_I2S_WS, OUTPUT);
+  digitalWrite(PIN_I2S_WS, LOW);
+}
 void setPaused(bool p) { gPaused = p; }
 bool active() { return gActive; }
 bool paused() { return gPaused; }
