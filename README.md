@@ -288,6 +288,19 @@ hid the rest.
 - Faint pieces go to the AI's "is this clear speech?" check instead of the bin.
 - Quiet audio is boosted up to ×100 (was ×24) before speech-to-text.
 
+**Short chat messages (app 2.6.1):**
+- AI Chat is push-to-talk, and a 1–2 s message has no pause to measure the background from. If no piece
+  got through but something was louder than the mic's own hiss, the whole message gets one careful try
+  (the clarity check still rejects noise).
+- Speech-to-text hints in chat are only your call-list names. A hint that listed commands ("call …") was
+  tested and dropped, because it made the model invent "call" in Hindi and Marathi sentences.
+- Lab result for English chat: 90 → 93% of words right at 1 m, and 50 → 89% at 2 m. "Call Ashwin" is
+  heard correctly at 1–2 m in a quiet room and in wind.
+
+**The assistant is called Mimo.** The name appears on the keychain's chat screens ("MIMO #2", "Mimo is
+thinking", "REC MIMO") and in the app ("Chat with Mimo"), and the AI introduces itself by it. Change it
+in Settings → AI settings → Assistant name (max 12 letters).
+
 ### Measure it: the Mic test (app → Diagnose)
 1. Pick a sentence and tap **Start**. Hold **D7** on the keychain and read it out. Nothing is saved as notes
    or chat.

@@ -143,6 +143,7 @@ function handle(m) {
       S.music = m.music || null; S.musicAt = Date.now();
       S.phone = m.phone || null; renderPhone();
       S.micTest = m.mic_test || {}; renderMicTest();
+      setAiName(m.ai_name);
       renderDevice(); renderPipeline(); renderMic(); renderLog(); renderMusic();
       $("#about").textContent = `Server v${m.server.version} · model ${m.server.model}`;
       break;
@@ -163,6 +164,7 @@ function handle(m) {
     case "music": S.music = m.music; S.musicAt = Date.now(); renderMusic(); break;
     case "phone": S.phone = m.phone; renderPhone(); break;
     case "mic_test": onMicTest(m); break;
+    case "ai_name": setAiName(m.name); break;
     case "kc_mode": if (S.music) S.music.mode = m.mode; renderMusic(); break;
     case "toast": toast(m.msg); break;
   }
@@ -834,6 +836,11 @@ $("#wifiList").addEventListener("click", (e) => {
 });
 
 /* ------------------------------------------------------------------ settings */
+function setAiName(n) {
+  if (!n) return;
+  S.aiName = n;
+  $("#chatTitle").textContent = `Chat with ${n}`;
+}
 async function loadSettings() {
   const s = await api("/api/settings").catch(() => null);
   if (!s) return;
@@ -843,6 +850,7 @@ async function loadSettings() {
   }).join("");
   $("#keyState").textContent = s.api_key_set ? `Current key: ${s.api_key}` : "No API key set yet — the AI won't answer until you add one.";
   $("#setModel").value = s.model;
+  if (s.ai_name) { $("#setName").value = s.ai_name; setAiName(s.ai_name); }
   $("#setVosk").value = s.vosk_model_dir;
   $("#geminiState").textContent = s.gemini_key_set
     ? `Gemini key: ${s.gemini_key}. Speech is recognised by ${s.speech_engine}.`
@@ -871,7 +879,7 @@ $("#addrList").addEventListener("click", (e) => {
 });
 $("#settingsForm").addEventListener("submit", async (e) => {
   e.preventDefault();
-  const body = { api_key: $("#setKey").value.trim(), model: $("#setModel").value.trim(), vosk_model_dir: $("#setVosk").value.trim(), gemini_key: $("#setGemini").value.trim() };
+  const body = { api_key: $("#setKey").value.trim(), model: $("#setModel").value.trim(), vosk_model_dir: $("#setVosk").value.trim(), gemini_key: $("#setGemini").value.trim(), ai_name: $("#setName").value.trim() };
   const r = await api("/api/settings", { json: body }).catch(() => ({ ok: false, error: "Server unreachable" }));
   if (r.ok === false) return toast(r.error, true);
   $("#setKey").value = "";

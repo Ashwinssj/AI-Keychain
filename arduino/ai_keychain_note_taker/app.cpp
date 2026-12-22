@@ -577,6 +577,8 @@ void onServer(const String& m) {
     if (busyRecording()) return;
     gLastInput = gNow;
     showChatReply(m.substring(11));
+  } else if (m.startsWith("NAME:")) {
+    UI::setAiName(m.c_str() + 5);
   } else if (m.startsWith("NOTIF:")) {
     // NOTIF:<app>|<title>|<text>
     String b = m.substring(6);

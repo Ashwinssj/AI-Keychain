@@ -213,10 +213,11 @@ def biquad_lowpass(x, fc):
     return y
 
 
-def capture(clean, env, distance_m, rng, babble_src):
-    """What the phone would receive: speech at a distance + environment noise + mic self-noise."""
+def capture(clean, env, distance_m, rng, babble_src, lead_s=0.8, tail_s=1.0):
+    """What the phone would receive: speech at a distance + environment noise + mic self-noise.
+    lead_s / tail_s: audio before the first and after the last word (push-to-talk chat: ~0.1 / 0.25 s)."""
     kind, noise_spl = ENVS[env]
-    lead, tail = int(0.8 * RATE), int(1.0 * RATE)
+    lead, tail = int(lead_s * RATE), int(tail_s * RATE)
     speech_db = spl_to_dbfs(SPEECH_SPL_1M - 20 * math.log10(distance_m))
     s = clean / active_rms(clean) * 32768 * 10 ** (speech_db / 20)
     s = np.concatenate([np.zeros(lead), s, np.zeros(tail)])
@@ -305,7 +306,7 @@ def audio_msg(wav, text):
             {"type": "text", "text": text}]
 
 
-def transcribe(x, prior, key, borderline, max_gain=24.0):
+def transcribe(x, prior, key, borderline, max_gain=24.0, hint=""):
     clean, silent = condition(x, max_gain, 40 if max_gain <= 24 else 10)
     if silent:
         return "", "silent"
@@ -314,7 +315,7 @@ def transcribe(x, prior, key, borderline, max_gain=24.0):
         verdict = nvidia([{"role": "user", "content": audio_msg(wav, CLARITY_Q)}], 8, key).upper()
         if "NONE" in verdict or "FAINT" in verdict:
             return "", "unclear"
-    system = STT_SYSTEM
+    system = STT_SYSTEM + (" " + hint if hint else "")
     if prior:
         system += (" This audio continues a recording whose earlier part was: \"" + prior[-200:].replace('"', "'")
                    + "\". Transcribe ONLY the new audio; do not repeat the earlier words.")
@@ -344,7 +345,7 @@ def word_accuracy(ref, hyp):
     return max(0.0, 1 - d[len(h)] / len(r))
 
 
-def run_clip(mix, truth, v, key, use_stt=True):
+def run_clip(mix, truth, v, key, use_stt=True, hint="", fallback=False):
     y, pieces = segment(mix, v)
     kept_frames = np.zeros(len(truth), dtype=bool)
     text, notes = [], []
@@ -355,13 +356,24 @@ def run_clip(mix, truth, v, key, use_stt=True):
         if v["denoise"]:
             audio = denoise(audio)
         if use_stt:
-            t, why = transcribe(audio, " ".join(text), key, p["borderline"], v["max_gain"])
+            t, why = transcribe(audio, " ".join(text), key, p["borderline"], v["max_gain"], hint)
             if why != "ok":
                 notes.append(why)
                 continue
             if t:
                 text.append(t)
         kept_frames[p["start"]:p["end"]] = True
+    if use_stt and fallback and not text:
+        # push-to-talk chat: the user meant to speak - one careful try on the whole recording
+        db = frames_db(y)
+        # short recordings have no pause to measure the background from: anything clearly above the mic's
+        # own hiss (-81 dBFS) for 250 ms counts; the clarity check then rejects plain noise
+        if (db > 22).sum() * 16 >= 250:
+            t, why = transcribe(y, "", key, True, v["max_gain"], hint)
+            if t:
+                text.append(t)
+                kept_frames[:] = True
+                notes.append("whole-recording retry")
     speech_kept = (kept_frames & truth).sum() / max(1, truth.sum())
     return " ".join(text), speech_kept, pieces, notes
 
@@ -385,9 +397,9 @@ def cmd_lab(a):
             for ci, (m, clean) in enumerate(clips):
                 rng = np.random.default_rng(1000 + ci * 17 + int(dist * 10) + sum(map(ord, env)))
                 others = [c for j, (_, c) in enumerate(clips) if j != ci]
-                mix, truth, sdb, ndb = capture(clean, env, dist, rng, others)
+                mix, truth, sdb, ndb = capture(clean, env, dist, rng, others, a.lead, a.tail)
                 for v in variants:
-                    text, kept, pieces, notes = run_clip(mix, truth, VARIANTS[v], key, not a.no_stt)
+                    text, kept, pieces, notes = run_clip(mix, truth, VARIANTS[v], key, not a.no_stt, a.hint, a.fallback)
                     acc = word_accuracy(m["text"], text) if not a.no_stt else 0.0
                     agg[v][0] += kept
                     agg[v][1] += acc
@@ -447,7 +459,11 @@ def main():
     l.add_argument("--variants", default="current,open")
     l.add_argument("--envs", default=",".join(ENVS))
     l.add_argument("--distances", default="0.3,1,2")
+    l.add_argument("--lead", type=float, default=0.8, help="seconds of background before the first word (chat: 0.1)")
+    l.add_argument("--tail", type=float, default=1.0, help="seconds after the last word (chat: 0.25)")
     l.add_argument("--no-stt", action="store_true", help="segmenter only (no API calls)")
+    l.add_argument("--hint", default="", help="extra speech-to-text instruction (e.g. names to expect)")
+    l.add_argument("--fallback", action="store_true", help="chat: retry the whole recording if no piece got through")
     l.add_argument("--out")
     l.add_argument("-v", "--verbose", action="store_true")
     an = sub.add_parser("analyze")

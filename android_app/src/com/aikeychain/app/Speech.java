@@ -231,6 +231,20 @@ final class Speech {
         return r;
     }
 
+    /** Seconds of 16 ms frames louder than db (int16 units: 22 = -68 dBFS, just above the mic's own hiss). */
+    static double secondsAbove(byte[] pcm, double db) {
+        int n = pcm.length / 2, frames = n / 256, count = 0;
+        for (int f = 0; f < frames; f++) {
+            double acc = 0;
+            for (int i = f * 256; i < f * 256 + 256; i++) {
+                double v = (short) ((pcm[2 * i] & 0xff) | (pcm[2 * i + 1] << 8));
+                acc += v * v;
+            }
+            if (20 * Math.log10(Math.max(Math.sqrt(acc / 256), 1)) > db) count++;
+        }
+        return count * 0.016;
+    }
+
     static byte[] wavBytes(byte[] pcm) throws Exception {
         java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream(pcm.length + 44);
         writeWavTo(o, pcm);

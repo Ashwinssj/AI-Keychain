@@ -291,13 +291,17 @@ final class HttpServer {
                     String lang = b.optString("language");
                     if (java.util.Arrays.asList("auto", "en", "hi", "mr").contains(lang)) { e.putString("lang", lang); any = true; }
                     if (b.optString("stt").equals("cloud") || b.optString("stt").equals("offline")) { e.putString("stt", b.optString("stt")); any = true; }
+                    if (!b.optString("ai_name").trim().isEmpty() && !b.optString("ai_name").trim().equals(brain.aiName())) {
+                        if (brain.setAiName(b.optString("ai_name")) == null) return Res.json(400, Brain.obj("ok", false, "error", "Use letters or numbers for the name"));
+                        any = true;
+                    }
                     if (!any) return Res.json(400, Brain.obj("ok", false, "error", "Nothing to update"));
                     e.commit();
                     if (!lang.isEmpty()) brain.deviceSend("LANG:" + brain.langTag());
                     brain.log("settings", "updated: language " + brain.lang() 
                         + ", speech " + (brain.cloudStt() ? "cloud" : "offline"), "info");
                 }
-                return Res.json(200, Brain.obj("model", brain.model(), "api_key", brain.maskedKey(), "api_key_set", !brain.apiKey().isEmpty(),
+                return Res.json(200, Brain.obj("ai_name", brain.aiName(), "model", brain.model(), "api_key", brain.maskedKey(), "api_key_set", !brain.apiKey().isEmpty(),
                     "vosk_model_dir", brain.speech.modelPath(), "data_dir", brain.dataDir.getAbsolutePath(),
                     "addresses", new JSONArray(Brain.addresses()), "ws_port", Brain.WS_PORT, "http_port", Brain.HTTP_PORT, "engine", "phone",
                     "language", brain.lang(), "languages", new JSONArray(java.util.Arrays.asList("auto", "en", "hi", "mr")),

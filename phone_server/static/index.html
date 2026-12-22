@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/static/icon-192.png">
   <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-  <link rel="stylesheet" href="/static/app.css?v=19">
+  <link rel="stylesheet" href="/static/app.css?v=21">
 </head>
 <body>
   <header class="topbar">
@@ -138,7 +138,7 @@
     <section class="view" id="view-chat" aria-label="Chat">
       <div class="chat-head card">
         <div>
-          <h2>AI Chat</h2>
+          <h2 id="chatTitle">Chat with Mimo</h2>
           <p class="hint">One conversation shared with the keychain (hold D7 there).</p>
         </div>
         <div class="chat-actions">
@@ -251,6 +251,7 @@
       </div>
       <form class="card" id="settingsForm">
         <div class="card-head"><h2>AI settings</h2></div>
+        <label class="field"><span>Assistant name (shown on the keychain, max 12 letters)</span><input id="setName" maxlength="12" autocomplete="off" placeholder="Mimo"></label>
         <label class="field"><span>NVIDIA API key</span><input type="password" id="setKey" placeholder="leave blank to keep current" autocomplete="off"></label>
         <p class="hint" id="keyState"></p>
         <label class="field"><span>Model</span><input id="setModel" autocomplete="off"></label>
@@ -286,6 +287,6 @@
   </nav>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=19" defer></script>
+  <script src="/static/app.js?v=22" defer></script>
 </body>
 </html>

@@ -152,6 +152,24 @@ final class Brain {
         return sb.toString();
     }
 
+    /** The call-list name or nickname that appears in this text (spelling-tolerant), or null. */
+    String listedNameIn(String text) {
+        String[] words = Phone.norm(text).split(" ");
+        JSONArray a = callList();
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject e = a.optJSONObject(i);
+            java.util.List<String> forms = new java.util.ArrayList<>();
+            forms.add(e.optString("name"));
+            for (String n : e.optString("nick").split(",")) if (!n.trim().isEmpty()) forms.add(n.trim());
+            for (String f : forms) {
+                String first = Phone.norm(f).split(" ")[0];
+                if (first.length() < 3) continue;
+                for (String w : words) if (w.equals(first) || Phone.phonetic(w).equals(Phone.phonetic(first))) return e.optString("number");
+            }
+        }
+        return null;
+    }
+
     /** For speech-to-text: every name and nickname, comma separated. */
     String callListHint() {
         JSONArray a = callList();
@@ -269,7 +287,23 @@ final class Brain {
     Llm llm() {
         Llm l = new Llm(apiKey(), model(), sttModel());
         l.geminiKey = geminiKey();
+        l.aiName = aiName();
         return l;
+    }
+
+    /** What the assistant is called on the keychain, in the app and by itself. */
+    String aiName() { return prefs.getString("ai_name", "Mimo"); }
+
+    /** @return the cleaned name, or null if it isn't usable. */
+    String setAiName(String name) {
+        String n = name == null ? "" : name.replaceAll("[^\\p{L}\\p{N} ]", "").trim().replaceAll("\\s+", " ");
+        if (n.isEmpty()) return null;
+        if (n.length() > 12) n = n.substring(0, 12).trim();
+        prefs.edit().putString("ai_name", n).apply();
+        deviceSend("NAME:" + Text.oledSafe(Text.hasDevanagari(n) ? Text.romanize(n) : n, 12));
+        log("settings", "assistant name: " + n, "info");
+        emit(obj("t", "ai_name", "name", n));
+        return n;
     }
 
     String langTag() { return "auto".equals(lang()) ? "en" : lang(); }
@@ -374,6 +408,7 @@ final class Brain {
         log("keychain", "connected from " + c.peer, "info");
         c.sendText("WELCOME " + obj("server", VERSION, "time", System.currentTimeMillis() / 1000));
         c.sendText("LANG:" + langTag());
+        c.sendText("NAME:" + Text.oledSafe(Text.hasDevanagari(aiName()) ? Text.romanize(aiName()) : aiName(), 12));
         c.sendText("MODE:" + keychainMode());
         byte[] bits = artBits;
         c.sendFrame(0x2, bits != null ? artFrame(bits) : new byte[] { 0x03 });
@@ -484,12 +519,12 @@ final class Brain {
                 c.piecesKept = c.piecesDropped = c.piecesUnclear = 0;
                 c.recStartedAt = System.currentTimeMillis();
                 c.pausedAt = c.pausedMs = 0;
-                clearLiveFile();
+                if (real(c)) clearLiveFile();
                 synchronized (c.live) { c.live.setLength(0); }
                 c.segError = null;
                 c.recording = true;
                 job.incrementAndGet();
-                setStage("listening", c.mode, null, null, null);
+                if (real(c)) setStage("listening", c.mode, null, null, null);
             } else if (text.startsWith("REC:CONTINUE")) {
                 KeychainServer.Conn old = pendingMeeting;
                 if (old != null) {
@@ -518,8 +553,7 @@ final class Brain {
                 c.audio.reset();
                 final int j = job.get();
                 final String mode = c.mode;
-                setStage("transcribing", mode, null, null, null);
-                deviceSend("STAGE:transcribing");
+                if (real(c)) { setStage("transcribing", mode, null, null, null); deviceSend("STAGE:transcribing"); }
                 sttQueue.submit(() -> finishUtterance(c, pcm, mode, j));   // runs after the pieces
             } else if (text.equals("REC:CANCEL") || text.equals("CANCEL")) {
                 c.recording = false;
@@ -576,6 +610,9 @@ final class Brain {
     }
 
     boolean isCurrent(int j) { return j == job.get(); }
+
+    /** A recording from the keychain itself (not a file replayed for testing). */
+    private static boolean real(KeychainServer.Conn c) { return c.socket != null; }
 
     // ------------------------------------------------------------------ piece-by-piece speech
     /** Energy-based pause detection on the live audio; each phrase is transcribed as soon as it ends. */
@@ -644,8 +681,9 @@ final class Brain {
                 c.live.append(t);
                 all = c.live.toString();
             }
-            appendLiveFile(t);
             log("stt", String.format(java.util.Locale.US, "piece %d (%.1fs, swing %.0f dB): '%s'", idx, pieceMs / 1000.0, swing, t), "info");
+            if (!real(c)) return;                     // a replayed test: nothing on the keychain or in the app's cards
+            appendLiveFile(t);
             String tail = all.length() > 400 ? all.substring(all.length() - 400) : all;
             deviceSend("PARTIAL:" + Text.oledSafe(Text.hasDevanagari(tail) ? Text.romanize(tail) : tail, 190));
             setLiveHeard(all);
@@ -667,7 +705,24 @@ final class Brain {
                         return "";
                     }
                 }
-                Llm.Result r = llm().transcribe(wav, lang, prior, "chat".equals(c.mode) ? callListHint() : "");
+                // Plain transcription first. Given a list of names, the model turns unsure or faint speech into one
+                // of them ("Kunal", "Mahesh P Armstrong" - seen in real use), so the call-list names are only used
+                // for a second pass when the words already contain a call request, to get the name spelled right.
+                // (A "commands like call ..." hint was also tested and dropped: it invented "call" in Hindi/Marathi.)
+                Llm.Result r = llm().transcribe(wav, lang, prior, "");
+                String names = "chat".equals(c.mode) ? callListHint() : "";
+                // Second pass with the names only if the plain words already hold a call word or a listed name
+                // ("Gauri Ashwin" -> "Call Ashwin"), and kept only if it still has a call word and the SAME person:
+                // a pass that turns "Ashwin" into "Kunal" is rejected.
+                String heardName = names.isEmpty() || !r.ok ? null : listedNameIn(r.text);
+                if (r.ok && !names.isEmpty() && (CALL_WORDS.matcher(r.text).find() || heardName != null)) {
+                    Llm.Result named = llm().transcribe(wav, lang, prior, names);
+                    boolean samePerson = heardName == null || heardName.equals(listedNameIn(named.text));
+                    if (named.ok && CALL_WORDS.matcher(named.text).find() && samePerson) {
+                        if (!named.text.equals(r.text)) log("stt", "call heard as '" + r.text + "' -> with your call list: '" + named.text + "'", "info");
+                        r = named;
+                    }
+                }
                 if (r.ok) {
                     String t = r.text;
                     if (Text.isPromptEcho(t) || Text.isStockInvention(t, borderline) || t.equalsIgnoreCase(c.lastPiece)) {
@@ -717,7 +772,7 @@ final class Brain {
         synchronized (c.live) { text = c.live.toString().trim(); }
         double seconds = c.audioMs / 1000.0;
         JSONObject rep = Speech.report(pcm);
-        if (pcm.length > 0) {
+        if (pcm.length > 0 && real(c)) {
             speech.lastStats = st;
             try {
                 long wall = c.recEndedAt - c.recStartedAt - c.pausedMs;
@@ -737,6 +792,18 @@ final class Brain {
                 c.piecesKept, c.piecesUnclear, c.piecesDropped, rep.optString("verdict")), "info");
         }
         if (!isCurrent(j)) return;
+        // Chat is push-to-talk: the user meant to speak. If no piece got through (a short message has no pause
+        // to measure the background from), try the whole recording once when anything was clearly above the
+        // mic's own hiss; the clarity check still rejects plain noise.
+        byte[] filtered = text.isEmpty() && "chat".equals(mode) && pcm.length > 0 ? new Speech.HighPass(120).process(pcm, 0, pcm.length) : null;
+        if (filtered != null && Speech.secondsAbove(filtered, 22) >= 0.25) {
+            String t = transcribePiece(filtered, lang(), "", c, true);
+            if (!t.isEmpty()) {
+                log("stt", "short chat message heard on a second try: '" + t + "'", "info");
+                text = t;
+                synchronized (c.live) { c.live.setLength(0); c.live.append(t); }
+            }
+        }
         JSONObject mt = micTest;
         if (mt != null) {                                    // guided mic test: score it, don't make notes / chat
             micTest = null;
@@ -752,8 +819,7 @@ final class Brain {
                 deviceSend("LANG:en");
                 deviceSend(("chat".equals(mode) ? "REPLY:CHAT:" : "REPLY:NOTE:") + Text.oledSafe(line));
             }
-            setStage("reply", null, null, line, "");
-            clearLiveFile();
+            if (real(c)) { setStage("reply", null, null, line, ""); clearLiveFile(); }
             return;
         }
         log("stt", String.format(java.util.Locale.US, "%d pieces, %.0f s recorded -> %d characters", c.segCount, seconds, text.length()), "info");
@@ -1052,6 +1118,7 @@ final class Brain {
      */
     static List<JSONObject> llmHistory(List<JSONObject> ctx) {
         List<JSONObject> out = new java.util.ArrayList<>();
+        String lastUser = null;
         for (JSONObject m : ctx) {
             String c = m.optString("content");
             if ("phone".equals(m.optString("source"))) {
@@ -1062,11 +1129,21 @@ final class Brain {
             // messages saved before this was fixed
             if ("assistant".equals(m.optString("role")) && (c.startsWith("Calling ") || c.equals("Call cancelled.")
                 || (c.startsWith("Call ") && c.endsWith("(confirm on the keychain)")))) continue;
+            // the model introducing itself by its own name: one such answer in the history beats the "your name
+            // is Mimo" instruction every time (tested 3/3), so the AI never sees those
+            if ("assistant".equals(m.optString("role")) && (SELF_NAME.matcher(c).find() || (c.contains("Mimo") || c.contains("mimo"))
+                && Llm.OTHER_SELF.matcher(c).find())) continue;
+            // an answer in a different script from its question (English asked, Hindi answered): a bad example
+            if ("assistant".equals(m.optString("role")) && lastUser != null && Text.hasDevanagari(lastUser) != Text.hasDevanagari(c)) continue;
+            if ("user".equals(m.optString("role"))) lastUser = c;
             out.add(m);
         }
         return out;
     }
 
+    private static final java.util.regex.Pattern SELF_NAME =
+        java.util.regex.Pattern.compile("(?i)nemotron|developed by nvidia|an? (large )?language model (developed|created|trained|made) by"
+            + "|nvidia.{0,40}(trained|developed|created|made|built|प्रशिक्षित|विकसित|बनाया)|(trained|developed|created|made|built).{0,40}nvidia");
     private static final java.util.regex.Pattern CALL_WORDS =
         java.util.regex.Pattern.compile("(?i)\\b(call|phone|ring|dial)\\b|कॉल|फोन|फ़ोन");
     private static final java.util.regex.Pattern CALLING_REPLY =
@@ -1477,7 +1554,7 @@ final class Brain {
             "stt_mode", cloudStt() ? "cloud" : "offline");
         JSONObject m;
         synchronized (metrics) { try { m = new JSONObject(metrics.toString()); } catch (Exception e) { m = new JSONObject(); } }
-        return obj("mic_test", obj("armed", micTest != null, "last", lastMicTest == null ? JSONObject.NULL : lastMicTest),
+        return obj("ai_name", aiName(), "mic_test", obj("armed", micTest != null, "last", lastMicTest == null ? JSONObject.NULL : lastMicTest),
             "phone", phoneSnapshot(), "music", musicSnapshot(), "server", server, "device", dev, "pipeline", pipeline, "last_note", lastNote == null ? JSONObject.NULL : lastNote,
             "mic", mic, "metrics", m, "counts", obj("notes", store.notesRaw().length(), "chat", store.chatCount()));
     }

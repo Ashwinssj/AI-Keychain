@@ -31,6 +31,7 @@ void setChatTurns(uint16_t n);
 
 // Language the brain uses (shown as a tag: "HI", "MR"; empty for English)
 void setLanguage(const char* code);
+void setAiName(const char* name);      // "Mimo": shown on the chat screens
 
 // Music (now playing on the phone)
 void setMusic(bool active, bool playing, uint32_t posMs, uint32_t durMs, const char* app, const char* title, const char* artist);

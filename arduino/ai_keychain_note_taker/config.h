@@ -5,7 +5,7 @@
 #pragma once
 #include <Arduino.h>
 
-#define FW_VERSION "2.8.0"
+#define FW_VERSION "2.9.0"
 
 // ---- Wi-Fi + phone server ---------------------------------------------------
 // The keychain remembers up to 5 Wi-Fi networks and joins the strongest one in

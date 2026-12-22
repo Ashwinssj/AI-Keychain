@@ -66,6 +66,9 @@ static char gMusicApp[18] = "", gMusicTitle[64] = "", gMusicArtist[64] = "";
 // language tag ("" = English)
 static char gLang[4] = "";
 
+// the assistant's name ("Mimo"), and in capitals for headers
+static char gAiName[13] = "Mimo", gAiCaps[13] = "MIMO";
+
 // recording
 static bool gRecChat = false, gRecPaused = false;
 static uint32_t gRecMs = 0, gLastWaveAt = 0;
@@ -450,7 +453,7 @@ static void drawReplyView() {
   if (pages > 1) snprintf(right, sizeof(right), "%u/%u", gPage + 1, pages);
   else right[0] = 0;
   char left[20];
-  if (gReplyChat) snprintf(left, sizeof(left), "AI CHAT #%u%s%s", gTurns, gLang[0] ? " " : "", gLang);
+  if (gReplyChat) snprintf(left, sizeof(left), "%s #%u%s%s", gAiCaps, gTurns, gLang[0] ? " " : "", gLang);
   else snprintf(left, sizeof(left), "NOTES%s%s", gLang[0] ? " " : "", gLang);
   oled.fillRect(0, 0, 128, 11, BLACK);   // keep scrolled text out of the header
   headerBar(left, right);
@@ -474,8 +477,10 @@ static void drawChatIdle() {
   oled.fillRect(0, 52, 128, 12, BLACK);
   char right[12];
   snprintf(right, sizeof(right), "#%u", gTurns);
-  headerBar("AI CHAT", gTurns ? right : nullptr);
-  centerText(55, Net::linkUp() ? "Hold D7 & speak" : "phone offline");
+  headerBar(gAiCaps, gTurns ? right : nullptr);
+  char hint[22];
+  snprintf(hint, sizeof(hint), "Hold D7, talk to %s", gAiName);
+  centerText(55, !Net::linkUp() ? "phone offline" : strlen(hint) <= 21 ? hint : "Hold D7 & speak");
 }
 
 static void drawRecording() {
@@ -490,7 +495,7 @@ static void drawRecording() {
     text(12, 1, "REC");
   }
   char mode[12];
-  snprintf(mode, sizeof(mode), "%s%s%s", gRecChat ? "CHAT" : "MEET", gLang[0] ? " " : "", gLang);
+  snprintf(mode, sizeof(mode), "%.6s%s%s", gRecChat ? gAiCaps : "MEET", gLang[0] ? " " : "", gLang);
   text(gRecPaused ? 56 : 40, 1, mode);
   char t[14];
   uint32_t s = gRecMs / 1000;
@@ -724,18 +729,34 @@ static void fmtTime(char* out, size_t n, uint32_t ms) {
   snprintf(out, n, "%lu:%02lu", (unsigned long)(ms / 60000), (unsigned long)((ms / 1000) % 60));
 }
 
-static void drawTransport(int y) {                      // rows y..y+8
+// Media buttons, rows y-1..y+9: |<<   ( > )   >>|
+// The middle one is a solid pill with the play / pause glyph cut out, like a phone's music app.
+// A pressed button flashes inverted for 180 ms.
+static void drawTransport(int y) {
   bool flashing = gBtnFlash != 255 && gNow - gBtnFlashAt < 180;
-  const int cx[3] = {MX + 5, MX + 30, MX + 55};
+  const int cx[3] = {MX + 6, MX + 30, MX + 54};
   for (int i = 0; i < 3; i++) {
     bool hot = flashing && gBtnFlash == i;
-    uint16_t c = hot ? BLACK : WHITE;
-    if (hot) oled.fillRoundRect(cx[i] - 8, y - 1, 17, 11, 3, WHITE);
-    if (i == 0) { oled.drawFastVLine(cx[i] - 5, y + 1, 7, c); triLeft(cx[i] - 4, y + 1, 7, c); triLeft(cx[i], y + 1, 7, c); }
-    if (i == 2) { triRight(cx[i] - 4, y + 1, 7, c); triRight(cx[i], y + 1, 7, c); oled.drawFastVLine(cx[i] + 4, y + 1, 7, c); }
+    int x = cx[i];
     if (i == 1) {
-      if (gMusicPlaying) { oled.fillRect(cx[i] - 3, y, 2, 9, c); oled.fillRect(cx[i] + 1, y, 2, 9, c); }
-      else triRight(cx[i] - 2, y, 9, c);
+      // the pill: filled normally, outline while pressed
+      if (hot) oled.drawRoundRect(x - 9, y - 1, 19, 11, 5, WHITE);
+      else oled.fillRoundRect(x - 9, y - 1, 19, 11, 5, WHITE);
+      uint16_t g = hot ? WHITE : BLACK;
+      if (gMusicPlaying) { oled.fillRect(x - 3, y + 1, 2, 7, g); oled.fillRect(x + 1, y + 1, 2, 7, g); }
+      else triRight(x - 1, y + 1, 7, g);
+      continue;
+    }
+    uint16_t c = hot ? BLACK : WHITE;
+    if (hot) oled.fillRoundRect(x - 8, y - 1, 17, 11, 4, WHITE);
+    if (i == 0) {                                   // |<<
+      oled.fillRect(x - 6, y + 1, 2, 7, c);
+      triLeft(x - 4, y + 1, 7, c);
+      triLeft(x, y + 1, 7, c);
+    } else {                                        // >>|
+      triRight(x - 4, y + 1, 7, c);
+      triRight(x, y + 1, 7, c);
+      oled.fillRect(x + 5, y + 1, 2, 7, c);
     }
   }
 }
@@ -980,6 +1001,12 @@ void setRecording(bool chat, bool paused, uint32_t ms) {
   gRecMs = ms;
 }
 
+void setAiName(const char* name) {
+  if (!name || !name[0]) return;
+  snprintf(gAiName, sizeof(gAiName), "%s", name);
+  for (int i = 0; i < 13; i++) gAiCaps[i] = toupper((unsigned char)gAiName[i]);
+}
+
 void setLanguage(const char* code) {
   if (!code || !strcmp(code, "en")) gLang[0] = 0;
   else { snprintf(gLang, sizeof(gLang), "%s", code); for (char* c = gLang; *c; c++) *c = toupper(*c); }
@@ -1017,7 +1044,7 @@ void musicButton(uint8_t which) {
 void setStage(const char* s) {
   if (!strcmp(s, "transcribing")) strcpy(gStage, "Transcribing");
   else if (!strcmp(s, "notes")) strcpy(gStage, "Writing notes");
-  else if (!strcmp(s, "thinking")) strcpy(gStage, "Thinking");
+  else if (!strcmp(s, "thinking")) snprintf(gStage, sizeof(gStage), "%s is thinking", gAiName);
   else snprintf(gStage, sizeof(gStage), "%s", s);
 }
 void setHeard(const char* t) {

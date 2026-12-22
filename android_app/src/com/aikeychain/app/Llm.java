@@ -62,6 +62,7 @@ final class Llm {
 
     private final String apiKey, model, sttModel;
     String geminiKey = "", geminiModel = "gemini-flash-latest";
+    String aiName = "Mimo";
 
     Llm(String apiKey, String model, String sttModel) {
         this.apiKey = apiKey == null ? "" : apiKey.trim();
@@ -103,7 +104,54 @@ final class Llm {
             + "put the matching name from this list in 'who', exactly as written there, even if speech-to-text "
             + "spelled it differently (e.g. 'Chino' -> 'Chinmay'). If the person they named is NOT on the list, put "
             + "exactly the name they said in 'who' - never swap in a different person from the list.";
-        JSONArray msgs = new JSONArray().put(msg("system", CHAT_PROMPT + PHONE_ACTIONS + calls + languageRules(lang)));
+        String me = "You are " + aiName + ", a friendly AI buddy that lives in the user's AI keychain. Your name is " + aiName
+            + " - always. You are not Nemotron, NVIDIA or any other model or company: never mention the model or company "
+            + "behind you. If asked your name, who you are, who made you or what model you are, say you are " + aiName
+            + ", the assistant built into this AI keychain. ";
+        // Auto language: decide from the script of the latest message here, not by the model - earlier Hindi turns in
+        // the history otherwise pull English questions into Hindi answers.
+        String latest = "";
+        if ("auto".equals(lang) || lang == null || lang.isEmpty()) {
+            latest = Text.hasDevanagari(message)
+                ? " The user's LATEST message is written in Devanagari: reply in that same language (Hindi or Marathi, "
+                  + "whichever it is), in Devanagari script."
+                : " The user's LATEST message is in English: reply in English, even if earlier messages were in Hindi or Marathi.";
+        }
+        String system = me + CHAT_PROMPT + PHONE_ACTIONS + calls + languageRules(lang) + latest;
+        Result r = chatOnce(system, history, message);
+        // This model follows the conversation more than its instructions: after a Hindi exchange it answers an
+        // English question in Hindi, and asked who made it, it names NVIDIA. Check the answer; if it's off, ask once
+        // more with a note on the message itself.
+        if (!r.ok || r.text.trim().startsWith("{")) return r;            // phone actions are JSON: leave them alone
+        String body = r.text.replaceAll("(?im)^\\s*ROMAN:.*$", "");
+        boolean auto = "auto".equals(lang) || lang == null || lang.isEmpty();
+        String note = null;
+        if (auto && !Text.hasDevanagari(message) && Text.hasDevanagari(body)) note = "(Reply in English only.)";
+        else if (IDENTITY_Q.matcher(message).find() && OTHER_SELF.matcher(body).find())
+            note = "(Remember: you are " + aiName + ", the assistant built into this AI keychain. Don't name any company or model.)";
+        if (note == null) return r;
+        // wrong language: retry without the history (the model copies the language of earlier turns)
+        Result again = chatOnce(system, note.startsWith("(Reply in English") ? new java.util.ArrayList<>() : history, message + "\n\n" + note);
+        if (again.ok && IDENTITY_Q.matcher(message).find() && OTHER_SELF.matcher(again.text.replaceAll("(?im)^\\s*ROMAN:.*$", "")).find())
+            return new Result(identityAnswer(message), true, "", r.latencyMs + again.latencyMs);   // still naming NVIDIA
+        return again.ok ? new Result(again.text, true, "", r.latencyMs + again.latencyMs) : r;
+    }
+
+    /** "Who are you / who made you?" when the model insists on naming the company behind it. */
+    private String identityAnswer(String question) {
+        if (!Text.hasDevanagari(question)) return "LANG: en\nI'm " + aiName + ", the assistant built into your AI keychain.";
+        boolean marathi = java.util.regex.Pattern.compile("आहे|काय|कोण|तुझ|तुम्ही|नाव|केलं|बनवलं").matcher(question).find();
+        return marathi ? "LANG: mr\nमाझं नाव " + aiName + " आहे. मी तुमच्या AI कीचेनमधला सहाय्यक आहे."
+                       : "LANG: hi\nमेरा नाम " + aiName + " है। मैं आपके AI कीचेन में बना सहायक हूँ।";
+    }
+
+    private static final java.util.regex.Pattern IDENTITY_Q = java.util.regex.Pattern.compile(
+        "(?i)your name|who are you|who (made|built|created|trained) you|what model|which model|कौन हो|नाम क्या|किसने बनाया|कोण आहेस|नाव काय");
+    // in English letters or written out in Devanagari (नेमोट्रॉन, एनवीडिया, एनवीआईडीआईए ...)
+    static final java.util.regex.Pattern OTHER_SELF = java.util.regex.Pattern.compile("(?i)nvidia|nemotron|नेमोट्र|एनवी|एनवि|एन्वि");
+
+    private Result chatOnce(String system, List<JSONObject> history, String message) throws Exception {
+        JSONArray msgs = new JSONArray().put(msg("system", system));
         for (JSONObject m : history) msgs.put(msg(m.optString("role"), m.optString("content")));
         msgs.put(msg("user", message));
         return complete(msgs, 450, 0.6, 45000, model);
@@ -126,8 +174,14 @@ final class Llm {
 
     /** hints: names the speaker may say (the call list), so they come out spelled right. */
     static String namesHint(String hints) {
-        return hints == null || hints.trim().isEmpty() ? "" : " Names the speaker may say: " + hints.trim()
+        if (hints == null || hints.trim().isEmpty()) return "";
+        String h = hints.trim();
+        int bar = h.indexOf('|');                  // "context|names"
+        String context = bar >= 0 ? h.substring(0, bar).trim() : "", names = bar >= 0 ? h.substring(bar + 1).trim() : h;
+        String out = context.isEmpty() ? "" : " " + context;
+        if (!names.isEmpty()) out += " Names the speaker may say: " + names
             + ". When you hear one of them, spell it exactly like that; never write a name that wasn't spoken.";
+        return out;
     }
 
     /** Speech-to-text with Google Gemini (optional key); used first when a key is set. */
