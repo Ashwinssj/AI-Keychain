@@ -216,6 +216,11 @@ final class HttpServer {
                 boolean ok = brain.speech.load();
                 return Res.json(200, brain.speech.status().put("ok", ok));
             }
+            case "/api/audio/raw.wav": {             // last recording exactly as it arrived (for measuring)
+                File f = new File(brain.dataDir, "last_raw.wav");
+                if (!f.exists()) return Res.json(404, Brain.obj("ok", false, "error", "No recording yet"));
+                try (FileInputStream in = new FileInputStream(f)) { return Res.bytes("audio/wav", readAll(in)); }
+            }
             case "/api/audio/last.wav": {
                 File f = new File(brain.dataDir, "last_utterance.wav");
                 if (!f.exists()) return Res.json(404, Brain.obj("ok", false, "error", "No recording yet"));

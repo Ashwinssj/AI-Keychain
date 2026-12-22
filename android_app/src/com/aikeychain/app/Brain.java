@@ -94,6 +94,10 @@ final class Brain {
     private volatile int choiceId;
     private final java.util.concurrent.atomic.AtomicInteger choiceSeq = new java.util.concurrent.atomic.AtomicInteger();
 
+    // ---------------------------------------------------------------- guided mic test
+    private volatile JSONObject micTest;          // armed: the next keychain recording is scored against this text
+    private volatile JSONObject lastMicTest;
+
     // ---------------------------------------------------------------- call list: the only people AI Chat may call
     static final int CALL_LIST_MAX = 25;
 
@@ -235,6 +239,8 @@ final class Brain {
                 }
             } catch (Exception ignored) { }
         });
+        // music + notifications: keep watching players and keep the listener attached (some phones drop it)
+        timers.scheduleAtFixedRate(() -> MediaWatcher.keepAlive(ctx), 0, 30, java.util.concurrent.TimeUnit.SECONDS);
         timers.scheduleAtFixedRate(() -> {
             if (music.optBoolean("playing")) { lastNpLine = npLine(); deviceSend(lastNpLine); }
         }, 15, 15, java.util.concurrent.TimeUnit.SECONDS);
@@ -463,7 +469,7 @@ final class Brain {
             }
             log("keychain", "<- " + text.substring(0, Math.min(80, text.length())), "info");
             if (text.startsWith("HELLO ")) {
-                setDeviceInfo(new JSONObject(text.substring(6)));
+                setDeviceInfo(new JSONObject(text.substring(6)).put("off", false));   // it's back on
             } else if (text.startsWith("REC:START")) {
                 c.mode = text.endsWith("CHAT") ? "chat" : "note";
                 c.audio.reset();
@@ -474,6 +480,10 @@ final class Brain {
                 c.noise = 400;
                 c.histPos = c.histN = 0;
                 c.floorDb = 40;
+                c.hpf.reset();
+                c.piecesKept = c.piecesDropped = c.piecesUnclear = 0;
+                c.recStartedAt = System.currentTimeMillis();
+                c.pausedAt = c.pausedMs = 0;
                 clearLiveFile();
                 synchronized (c.live) { c.live.setLength(0); }
                 c.segError = null;
@@ -497,10 +507,12 @@ final class Brain {
                     onDeviceText(c, "REC:START:NOTE");       // nothing to continue: start fresh
                 }
             } else if (text.equals("REC:PAUSE") || text.equals("REC:RESUME")) {
-                if (text.endsWith("PAUSE")) cutSegment(c);       // words so far appear right away
+                if (text.endsWith("PAUSE")) { cutSegment(c); c.pausedAt = System.currentTimeMillis(); }   // words so far appear right away
+                else if (c.pausedAt > 0) { c.pausedMs += System.currentTimeMillis() - c.pausedAt; c.pausedAt = 0; }
                 setStage(text.endsWith("PAUSE") ? "paused" : "listening", c.mode, null, null, null);
             } else if (text.equals("REC:END")) {
                 c.recording = false;
+                c.recEndedAt = System.currentTimeMillis();
                 cutSegment(c);
                 final byte[] pcm = c.audio.toByteArray();
                 c.audio.reset();
@@ -568,12 +580,15 @@ final class Brain {
     // ------------------------------------------------------------------ piece-by-piece speech
     /** Energy-based pause detection on the live audio; each phrase is transcribed as soon as it ends. */
     private void segmentFeed(KeychainServer.Conn c, byte[] data, int off, int len) {
-        c.seg.write(data, off, len);
-        int n = len / 2;
+        // 120 Hz high-pass first: wind and traffic rumble otherwise raise the "room" level and hide
+        // quiet or distant speech. The filtered audio is also what the speech recogniser gets.
+        byte[] f = c.hpf.process(data, off, len);
+        c.seg.write(f, 0, f.length);
+        int n = f.length / 2;
         if (n == 0) return;
         double acc = 0;
         for (int i = 0; i < n; i++) {
-            int v = (short) ((data[off + 2 * i] & 0xff) | (data[off + 2 * i + 1] << 8));
+            int v = (short) ((f[2 * i] & 0xff) | (f[2 * i + 1] << 8));
             acc += (double) v * v;
         }
         double rms = Math.sqrt(acc / n);
@@ -592,7 +607,10 @@ final class Brain {
             java.util.Arrays.sort(h);
             c.floorDb = h[(int) (h.length * 0.15)];
         }
-        boolean speech = db > Math.max(c.floorDb + 9, 41.6f);         // 9 dB above the room, and not near-silence
+        // 9 dB above the room. The old fixed floor (41.6 = -49 dBFS) was above a normal voice at 1 m in the
+        // open (~-54 dBFS, no walls to reflect it), so outdoor speech counted as silence. 30 = -60 dBFS only
+        // keeps the mic's own hiss out.
+        boolean speech = db > Math.max(c.floorDb + 9, 30f);
         if (speech) { c.segSpeechMs += ms; c.totalSpeechMs += ms; c.segSilenceMs = 0; } else c.segSilenceMs += ms;
         boolean pauseAfterSpeech = c.segSpeechMs >= 250 && c.segSilenceMs >= 550;
         if (pauseAfterSpeech || c.segMs >= 7000) cutSegment(c);
@@ -608,8 +626,9 @@ final class Brain {
         final float swing = db.length < 10 ? 0 : db[(int) (db.length * 0.9)] - db[(int) (db.length * 0.1)];
         c.seg.reset();
         c.segMs = c.segSpeechMs = c.segSilenceMs = c.segFrames = 0;
-        if (speechMs < 250 || swing < 16) return;        // nothing that looks like speech: never sent
-        final boolean borderline = swing < 22;           // maybe faint speech: ask the model before trusting it
+        if (speechMs < 250) return;                      // nothing that looks like speech: never sent
+        if (swing < 10) { c.piecesDropped++; return; }   // steady noise: never sent
+        final boolean borderline = swing < 22;           // faint or distant speech: the model checks it first
         final int j = job.get(), idx = ++c.segCount;
         final String lang = lang();
         sttQueue.submit(() -> {
@@ -617,6 +636,7 @@ final class Brain {
             String prior;
             synchronized (c.live) { prior = c.live.toString(); }
             String t = transcribePiece(piece, lang, prior, c, borderline);
+            if (t.isEmpty()) c.piecesUnclear++; else c.piecesKept++;
             if (j != job.get() || t.isEmpty()) return;
             String all;
             synchronized (c.live) {
@@ -693,18 +713,49 @@ final class Brain {
         JSONObject[] stOut = new JSONObject[1];
         byte[] clean = Speech.condition(pcm, stOut);
         JSONObject st = stOut[0];
-        if (pcm.length > 0) {
-            speech.lastStats = st;
-            try {
-                if (clean.length > 0) Speech.writeWav(new File(dataDir, "last_utterance.wav"), clean);
-                mic.put("last", st);
-            } catch (Exception ignored) { }
-            emit(obj("t", "mic", "mic", mic));
-        }
-        if (!isCurrent(j)) return;
         String text;
         synchronized (c.live) { text = c.live.toString().trim(); }
         double seconds = c.audioMs / 1000.0;
+        JSONObject rep = Speech.report(pcm);
+        if (pcm.length > 0) {
+            speech.lastStats = st;
+            try {
+                long wall = c.recEndedAt - c.recStartedAt - c.pausedMs;
+                if (c.recStartedAt > 0 && wall > 3000) rep.put("received_pct", Math.min(100, Math.round(100.0 * c.audioMs / wall)));
+                rep.put("pieces_kept", c.piecesKept).put("pieces_dropped", c.piecesDropped).put("pieces_unclear", c.piecesUnclear)
+                    .put("words", text.isEmpty() ? 0 : text.split("\\s+").length).put("mode", mode);
+                if (rep.has("received_pct") && rep.optInt("received_pct") < 95)
+                    rep.getJSONArray("tips").put("Only " + rep.optInt("received_pct") + "% of the audio arrived: the Wi-Fi link is weak here.");
+                for (java.util.Iterator<String> k = st.keys(); k.hasNext(); ) { String key = k.next(); if (!rep.has(key)) rep.put(key, st.get(key)); }
+                if (clean.length > 0) Speech.writeWav(new File(dataDir, "last_utterance.wav"), clean);
+                Speech.writeWav(new File(dataDir, "last_raw.wav"), pcm);          // untouched, for measuring
+                mic.put("last", rep);
+            } catch (Exception ignored) { }
+            emit(obj("t", "mic", "mic", mic));
+            log("mic", String.format(java.util.Locale.US, "recording: voice %.0f dBFS, noise %.0f dBFS, SNR %.0f dB, %d%% wind, pieces %d kept / %d unclear / %d noise -> %s",
+                rep.optDouble("voice_dbfs"), rep.optDouble("noise_dbfs"), rep.optDouble("snr_db"), rep.optInt("wind_pct"),
+                c.piecesKept, c.piecesUnclear, c.piecesDropped, rep.optString("verdict")), "info");
+        }
+        if (!isCurrent(j)) return;
+        JSONObject mt = micTest;
+        if (mt != null) {                                    // guided mic test: score it, don't make notes / chat
+            micTest = null;
+            double acc = Text.wordAccuracy(mt.optString("text"), text);
+            int pct = (int) Math.round(acc * 100);
+            lastMicTest = obj("text", mt.optString("text"), "heard", text, "accuracy", pct, "report", rep,
+                "label", mt.optString("label"), "ts", System.currentTimeMillis() / 1000.0);
+            emit(obj("t", "mic_test", "test", lastMicTest));
+            log("mic", "mic test (" + mt.optString("label") + "): " + pct + "% of words right, " + rep.optString("verdict"), "info");
+            String line = "Mic test: " + pct + "% of words right. Voice " + Math.round(rep.optDouble("snr_db")) + " dB above the noise ("
+                + rep.optString("verdict") + ").";
+            if (c.socket != null) {                         // a real keychain recording (not a replayed file)
+                deviceSend("LANG:en");
+                deviceSend(("chat".equals(mode) ? "REPLY:CHAT:" : "REPLY:NOTE:") + Text.oledSafe(line));
+            }
+            setStage("reply", null, null, line, "");
+            clearLiveFile();
+            return;
+        }
         log("stt", String.format(java.util.Locale.US, "%d pieces, %.0f s recorded -> %d characters", c.segCount, seconds, text.length()), "info");
         if (text.isEmpty()) {
             String why = seconds < Speech.MIN_SECONDS ? "Too short. Hold the button while you speak."
@@ -918,6 +969,15 @@ final class Brain {
                     + (on ? "on" : "off"), "info");
                 emitPhone();
                 return null;
+            }
+            case "mic_test": {
+                if (msg.optBoolean("cancel")) { micTest = null; emit(obj("t", "mic_test", "armed", false)); return null; }
+                String sentence = msg.optString("text").trim();
+                if (sentence.isEmpty()) return obj("t", "error", "msg", "No test sentence");
+                micTest = obj("text", sentence, "label", msg.optString("label", ""), "at", System.currentTimeMillis());
+                log("mic", "mic test armed (" + msg.optString("label") + "): read the sentence on the keychain", "info");
+                emit(obj("t", "mic_test", "armed", true));
+                return obj("t", "toast", "msg", "Now hold D7 on the keychain and read the sentence");
             }
             case "call_list": {
                 String op = msg.optString("op");
@@ -1417,7 +1477,8 @@ final class Brain {
             "stt_mode", cloudStt() ? "cloud" : "offline");
         JSONObject m;
         synchronized (metrics) { try { m = new JSONObject(metrics.toString()); } catch (Exception e) { m = new JSONObject(); } }
-        return obj("phone", phoneSnapshot(), "music", musicSnapshot(), "server", server, "device", dev, "pipeline", pipeline, "last_note", lastNote == null ? JSONObject.NULL : lastNote,
+        return obj("mic_test", obj("armed", micTest != null, "last", lastMicTest == null ? JSONObject.NULL : lastMicTest),
+            "phone", phoneSnapshot(), "music", musicSnapshot(), "server", server, "device", dev, "pipeline", pipeline, "last_note", lastNote == null ? JSONObject.NULL : lastNote,
             "mic", mic, "metrics", m, "counts", obj("notes", store.notesRaw().length(), "chat", store.chatCount()));
     }
 }

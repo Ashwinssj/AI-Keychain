@@ -193,6 +193,9 @@ final class KeychainServer {
         int histPos, histN;
         float floorDb = 40;
         long audioMs;                            // audio received for this recording
+        final Speech.HighPass hpf = new Speech.HighPass(120);   // wind / rumble filter for this stream
+        int piecesKept, piecesDropped, piecesUnclear;            // for the recording report
+        long recStartedAt, recEndedAt, pausedAt, pausedMs;
         String lastPiece = "";
 
         /** Continue a meeting that was being recorded on a connection that dropped. */

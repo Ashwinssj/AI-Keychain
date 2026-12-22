@@ -3,6 +3,7 @@ package com.aikeychain.app;
 import android.content.Context;
 import android.content.res.AssetManager;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 import org.vosk.Model;
 import org.vosk.Recognizer;
@@ -19,7 +20,9 @@ import java.io.OutputStream;
 final class Speech {
     static final String MODEL = "vosk-model-small-en-us-0.15";
     static final int RATE = 16000;
-    static final double MIN_SECONDS = 0.35, SILENCE_RMS = 40, TARGET_PEAK = 0.80 * 32767, MAX_GAIN = 24.0;
+    // SILENCE_RMS 10 = -70 dBFS (the mic's own hiss is ~-81). It was 40 (-58 dBFS), which threw away a voice
+    // 2 m away in the open. MAX_GAIN 100 brings such a voice to a normal level for the speech model (was 24).
+    static final double MIN_SECONDS = 0.35, SILENCE_RMS = 10, TARGET_PEAK = 0.80 * 32767, MAX_GAIN = 100.0;
 
     private final Context ctx;
     private final File modelDir;
@@ -134,6 +137,98 @@ final class Speech {
             }
             return new JSONObject(rec.getFinalResult()).optString("text", "").trim();
         }
+    }
+
+    /**
+     * 2nd-order Butterworth high-pass (120 Hz) with state, for a live stream. Removes wind and traffic
+     * rumble, which otherwise lift the measured room noise and hide quiet speech. Speech starts at ~120 Hz.
+     */
+    static final class HighPass {
+        private final double b0, b1, b2, a1, a2;
+        private double x1, x2, y1, y2;
+
+        HighPass(double fc) {
+            double w0 = 2 * Math.PI * fc / RATE, alpha = Math.sin(w0) / Math.sqrt(2), cw = Math.cos(w0), a0 = 1 + alpha;
+            b0 = (1 + cw) / 2 / a0; b1 = -(1 + cw) / a0; b2 = (1 + cw) / 2 / a0; a1 = -2 * cw / a0; a2 = (1 - alpha) / a0;
+        }
+
+        void reset() { x1 = x2 = y1 = y2 = 0; }
+
+        byte[] process(byte[] in, int off, int len) {
+            int n = len / 2;
+            byte[] out = new byte[n * 2];
+            for (int i = 0; i < n; i++) {
+                double x = (short) ((in[off + 2 * i] & 0xff) | (in[off + 2 * i + 1] << 8));
+                double y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+                x2 = x1; x1 = x; y2 = y1; y1 = y;
+                int v = (int) Math.max(-32768, Math.min(32767, Math.round(y)));
+                out[2 * i] = (byte) v;
+                out[2 * i + 1] = (byte) (v >> 8);
+            }
+            return out;
+        }
+    }
+
+    /**
+     * How good a recording is, measured on the RAW audio (before the auto gain), in dBFS:
+     * voice level, background noise, signal-to-noise, seconds of speech, wind/rumble share, clipping.
+     */
+    static JSONObject report(byte[] pcm) {
+        int n = pcm.length / 2, frames = n / 256;
+        JSONObject r = new JSONObject();
+        try {
+            r.put("seconds", round((double) n / RATE));
+            if (frames < 4) return r.put("verdict", "too short");
+            short[] s = new short[n];
+            double mean = 0;
+            for (int i = 0; i < n; i++) { s[i] = (short) ((pcm[2 * i] & 0xff) | (pcm[2 * i + 1] << 8)); mean += s[i]; }
+            mean /= n;
+            float[] db = new float[frames];
+            int clipped = 0;
+            for (int f = 0; f < frames; f++) {
+                double acc = 0;
+                for (int i = f * 256; i < f * 256 + 256; i++) {
+                    double v = s[i] - mean;
+                    acc += v * v;
+                    if (Math.abs(s[i]) >= 32760) clipped++;
+                }
+                db[f] = (float) (20 * Math.log10(Math.max(Math.sqrt(acc / 256), 1)));
+            }
+            float[] sorted = db.clone();
+            java.util.Arrays.sort(sorted);
+            double floor = sorted[(int) (frames * 0.15)];
+            double pw = 0;
+            int speech = 0;
+            for (float d : db) if (d > Math.max(floor + 9, 30)) { pw += Math.pow(10, d / 10); speech++; }
+            double voice = speech > 0 ? 10 * Math.log10(pw / speech) : floor;
+            // wind / rumble share = energy the 120 Hz high-pass removes
+            HighPass hp = new HighPass(120);
+            byte[] f = hp.process(pcm, 0, pcm.length);
+            double eRaw = 0, eHp = 0;
+            for (int i = 0; i < n; i++) {
+                double v = s[i] - mean, h = (short) ((f[2 * i] & 0xff) | (f[2 * i + 1] << 8));
+                eRaw += v * v;
+                eHp += h * h;
+            }
+            double wind = eRaw > 0 ? Math.max(0, 1 - eHp / eRaw) : 0;
+            final double FS = 90.309;                       // 20*log10(32768): int16 units -> dBFS
+            double snr = voice - floor, voiceFs = voice - FS, noiseFs = floor - FS, speechS = speech * 0.016;
+            r.put("voice_dbfs", round(voiceFs)).put("noise_dbfs", round(noiseFs)).put("snr_db", round(snr))
+                .put("speech_s", round(speechS)).put("wind_pct", Math.round(wind * 100))
+                .put("clip_pct", round(100.0 * clipped / n));
+            JSONArray tips = new JSONArray();
+            String verdict;
+            if (speechS < 0.3) { verdict = "no speech heard"; tips.put("Nothing louder than the background - speak closer to the keychain."); }
+            else if (snr >= 20 && voiceFs >= -52) verdict = "good";
+            else if (snr >= 12) verdict = "fair";
+            else verdict = "poor";
+            if (speechS >= 0.3 && voiceFs < -55) tips.put("Your voice is faint: keep the keychain within about 50 cm, mic hole facing you.");
+            if (speechS >= 0.3 && snr < 15 && noiseFs > -65) tips.put("Loud background: move away from the noise or closer to the speaker.");
+            if (wind > 0.3) tips.put("Wind or rumble: shield the mic hole (a small foam cover helps a lot outdoors).");
+            if (100.0 * clipped / n > 0.5) tips.put("Too loud or too close: some audio clipped.");
+            r.put("verdict", verdict).put("tips", tips);
+        } catch (Exception ignored) { }
+        return r;
     }
 
     static byte[] wavBytes(byte[] pcm) throws Exception {

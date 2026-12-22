@@ -25,16 +25,23 @@ import java.util.List;
  * content is read or stored; the listener is only the key that unlocks the media sessions.
  */
 public class MediaWatcher extends NotificationListenerService {
-    private static volatile MediaWatcher instance;
-    private final Handler ui = new Handler(Looper.getMainLooper());
-    private MediaSessionManager msm;
-    private MediaController current;
-    private final MediaSessionManager.OnActiveSessionsChangedListener sessionsListener = this::onSessions;
+    // Android only lets an app read media sessions if this listener is ENABLED (allowed in Settings). It does
+    // not have to be bound: some phones (e.g. Transsion XOS) never re-bind a listener after an app update or
+    // when the app was killed. So the sessions are watched from the app's own always-running service, and the
+    // listener is only needed for notification pop-ups (and is asked to re-bind every 30 s if it isn't).
+    private static volatile boolean bound;
+    private static final Handler ui = new Handler(Looper.getMainLooper());
+    private static Context app;
+    private static MediaSessionManager msm;
+    private static boolean watching;
+    private static MediaController current;
+    private static List<MediaController> sessions;
+    private static final MediaSessionManager.OnActiveSessionsChangedListener sessionsListener = MediaWatcher::onSessions;
 
-    private final MediaController.Callback callback = new MediaController.Callback() {
+    private static final MediaController.Callback callback = new MediaController.Callback() {
         @Override public void onMetadataChanged(MediaMetadata metadata) { publish(); }
         @Override public void onPlaybackStateChanged(PlaybackState state) { pickBest(); publish(); }
-        @Override public void onSessionDestroyed() { ui.post(() -> refresh()); }
+        @Override public void onSessionDestroyed() { ui.post(MediaWatcher::refresh); }
     };
 
     static boolean hasAccess(Context c) {
@@ -42,46 +49,84 @@ public class MediaWatcher extends NotificationListenerService {
         return flat != null && flat.contains(c.getPackageName() + "/");
     }
 
+    static boolean bound() { return bound; }
+
+    private static ComponentName component(Context c) { return new ComponentName(c, MediaWatcher.class); }
+
     @Override
     public void onListenerConnected() {
-        instance = this;
-        msm = (MediaSessionManager) getSystemService(Context.MEDIA_SESSION_SERVICE);
-        try {
-            msm.addOnActiveSessionsChangedListener(sessionsListener, new ComponentName(this, MediaWatcher.class));
-        } catch (SecurityException e) {
-            Brain.get(this).log("music", "no access to media sessions: " + e.getMessage(), "warn");
-        }
-        Brain.get(this).log("music", "music access is on", "info");
-        refresh();
+        bound = true;
+        Brain.get(this).log("music", "notification listener attached", "info");
+        keepAlive(this);
     }
 
     @Override
     public void onListenerDisconnected() {
-        try { if (msm != null) msm.removeOnActiveSessionsChangedListener(sessionsListener); } catch (Exception ignored) { }
-        if (current != null) current.unregisterCallback(callback);
-        current = null;
-        instance = null;
-        Brain.get(this).setNowPlaying(null);
+        bound = false;
+        Brain.get(this).log("music", "notification listener detached - asking Android to re-attach it", "info");
+        try { requestRebind(component(this)); } catch (Exception ignored) { }
     }
 
-    private void refresh() {
-        try {
-            onSessions(msm.getActiveSessions(new ComponentName(this, MediaWatcher.class)));
-        } catch (Exception e) {
-            Brain.get(this).log("music", "can't read media sessions: " + e.getMessage(), "warn");
+    @Override
+    public void onNotificationPosted(android.service.notification.StatusBarNotification sbn) {
+        Brain.get(this).onPhoneNotification(sbn);   // ignored unless the user turned phone notifications on
+    }
+
+    /** Called when the brain starts and every 30 s: keep music watching on and the listener attached. */
+    static void keepAlive(Context ctx) {
+        final Context c = ctx.getApplicationContext();
+        boolean access = hasAccess(c);
+        ui.post(() -> {
+            if (!access) { stopWatching(); return; }
+            if (!watching) startWatching(c);
+            else refresh();                              // safety net: re-read the players now and then
+        });
+        if (access && !bound) {
+            try { requestRebind(component(c)); } catch (Exception ignored) { }
         }
     }
 
-    private List<MediaController> sessions;
+    private static void startWatching(Context c) {
+        app = c;
+        msm = (MediaSessionManager) c.getSystemService(Context.MEDIA_SESSION_SERVICE);
+        try {
+            msm.addOnActiveSessionsChangedListener(sessionsListener, component(c), ui);
+            watching = true;
+            Brain.get(c).log("music", "watching music players", "info");
+            refresh();
+        } catch (SecurityException e) {
+            Brain.get(c).log("music", "no access to media sessions: " + e.getMessage(), "warn");
+        }
+    }
 
-    private void onSessions(List<MediaController> list) {
+    private static void stopWatching() {
+        if (!watching) return;
+        try { msm.removeOnActiveSessionsChangedListener(sessionsListener); } catch (Exception ignored) { }
+        if (current != null) current.unregisterCallback(callback);
+        current = null;
+        sessions = null;
+        watching = false;
+        Brain.get(app).setNowPlaying(null);
+        Brain.get(app).log("music", "music access was turned off", "info");
+    }
+
+    private static void refresh() {
+        if (!watching) return;
+        try {
+            onSessions(msm.getActiveSessions(component(app)));
+        } catch (Exception e) {
+            Brain.get(app).log("music", "can't read media sessions: " + e.getMessage(), "warn");
+        }
+    }
+
+    private static void onSessions(List<MediaController> list) {
         sessions = list;
         pickBest();
         publish();
     }
 
     /** Prefer the session that is playing; otherwise keep the current one, else the first. */
-    private void pickBest() {
+    private static void pickBest() {
         List<MediaController> list = sessions;
         MediaController best = null;
         if (list != null) {
@@ -100,14 +145,14 @@ public class MediaWatcher extends NotificationListenerService {
         if (current != null) current.registerCallback(callback, ui);
     }
 
-    private void publish() {
+    private static void publish() {
         MediaController c = current;
-        if (c == null) { Brain.get(this).setNowPlaying(null); return; }
+        if (c == null || app == null) { if (app != null) Brain.get(app).setNowPlaying(null); return; }
         MediaMetadata m = c.getMetadata();
         PlaybackState s = c.getPlaybackState();
         Brain.NowPlaying np = new Brain.NowPlaying();
         np.pkg = c.getPackageName();
-        np.app = appLabel(np.pkg);
+        np.app = label(app, np.pkg);
         if (m != null) {
             np.title = firstNonEmpty(m.getString(MediaMetadata.METADATA_KEY_TITLE), m.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE));
             np.artist = firstNonEmpty(m.getString(MediaMetadata.METADATA_KEY_ARTIST), m.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST),
@@ -133,28 +178,13 @@ public class MediaWatcher extends NotificationListenerService {
             }
             np.positionMs = Math.max(0, pos);
         }
-        Brain.get(this).setNowPlaying(np);
-    }
-
-    @Override
-    public void onNotificationPosted(android.service.notification.StatusBarNotification sbn) {
-        Brain.get(this).onPhoneNotification(sbn);   // ignored unless the user turned phone notifications on
+        Brain.get(app).setNowPlaying(np);
     }
 
     static String label(Context c, String pkg) {
         try {
             PackageManager pm = c.getPackageManager();
             return String.valueOf(pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)));
-        } catch (Exception e) {
-            return prettyPackage(pkg);
-        }
-    }
-
-    private String appLabel(String pkg) {
-        try {
-            PackageManager pm = getPackageManager();
-            ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
-            return String.valueOf(pm.getApplicationLabel(ai));
         } catch (Exception e) {
             return prettyPackage(pkg);
         }
@@ -180,10 +210,10 @@ public class MediaWatcher extends NotificationListenerService {
 
     /** toggle | play | pause | next | prev. @return false if no player / no access. */
     static boolean control(String action) {
-        MediaWatcher w = instance;
-        if (w == null || w.current == null) return false;
-        MediaController.TransportControls t = w.current.getTransportControls();
-        PlaybackState s = w.current.getPlaybackState();
+        MediaController cur = current;
+        if (cur == null) return false;
+        MediaController.TransportControls t = cur.getTransportControls();
+        PlaybackState s = cur.getPlaybackState();
         boolean playing = s != null && s.getState() == PlaybackState.STATE_PLAYING;
         switch (action) {
             case "play": t.play(); break;

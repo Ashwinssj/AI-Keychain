@@ -65,6 +65,30 @@ final class Text {
             || n.equals("thank you very much") || n.equals("okay") || n.equals("bye");
     }
 
+    /** Share of the reference words heard correctly (1 - word error rate), 0..1. */
+    static double wordAccuracy(String ref, String hyp) {
+        String[] r = words(ref), h = words(hyp);
+        if (r.length == 0) return 0;
+        int[] d = new int[h.length + 1];
+        for (int j = 0; j <= h.length; j++) d[j] = j;
+        for (int i = 1; i <= r.length; i++) {
+            int prev = d[0];
+            d[0] = i;
+            for (int j = 1; j <= h.length; j++) {
+                int cur = Math.min(Math.min(d[j] + 1, d[j - 1] + 1), prev + (r[i - 1].equals(h[j - 1]) ? 0 : 1));
+                prev = d[j];
+                d[j] = cur;
+            }
+        }
+        return Math.max(0, 1 - (double) d[h.length] / r.length);
+    }
+
+    private static String[] words(String t) {
+        String n = (t == null ? "" : t).toLowerCase(java.util.Locale.ROOT)
+            .replaceAll("[\\u0964\\u0965]", " ").replaceAll("[^\\p{L}\\p{M}\\p{N}\\s]", " ").trim();
+        return n.isEmpty() ? new String[0] : n.split("\\s+");
+    }
+
     // ------------------------------------------------------------------ languages
     static boolean hasDevanagari(String s) {
         if (s == null) return false;

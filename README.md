@@ -273,6 +273,61 @@ on the OLED shows what will happen.
 
 Moods: Neutral, Happy, Curious, Annoyed, Sad, Sleepy.
 
+## Recording quality: open rooms and outdoors
+
+**Why notes failed in open spaces:** the phone decided what was speech with two fixed rules. Speech had to
+be louder than −49 dBFS and swing 16 dB between syllables and pauses. A normal voice at 1 m in the open
+arrives at about −54 dBFS (INMP441: −26 dBFS at 94 dB SPL, keychain gain ×2; there are no walls to
+reflect it), so it counted as silence. Wind and traffic rumble also raised the measured "room" level and
+hid the rest.
+
+**What the phone does now (app 2.6):**
+- A 120 Hz high-pass filter removes wind and rumble before anything else.
+- The fixed loudness floor is gone: speech only has to be 9 dB above the room's own noise (the mic's own
+  hiss sits at about −81 dBFS).
+- Faint pieces go to the AI's "is this clear speech?" check instead of the bin.
+- Quiet audio is boosted up to ×100 (was ×24) before speech-to-text.
+
+### Measure it: the Mic test (app → Diagnose)
+1. Pick a sentence and tap **Start**. Hold **D7** on the keychain and read it out. Nothing is saved as notes
+   or chat.
+2. You get **% of words heard right**, plus your voice level, the background level, how far apart they are
+   (signal-to-noise), wind/rumble share, clipping and how much of the audio arrived over Wi-Fi.
+3. Repeat at **30 cm, 1 m and 2 m**, indoors and outdoors. Type the place in the label box; the results list
+   keeps the last 20 for comparison.
+4. Every normal recording also gets this report in the **Microphone** card (with tips), and
+   `GET /api/audio/raw.wav` returns the untouched audio for deeper analysis.
+
+Rules of thumb: voice ≥ 20 dB above the noise is good, 12–20 fair, below 12 poor. Below about −55 dBFS
+the voice is too far away.
+
+### Lab test without playing any sound: `tools/audio_lab.py`
+- `lab` places clean sentences at 0.3 / 1 / 2 m (−6 dB per doubling of distance) in four simulated places:
+  quiet room, park with wind, street, crowd. It runs them through an exact copy of the phone's segmenter
+  and the same speech model, then reports speech kept and words right for each pipeline version.
+- The sentences come from the phone's voice engine, written straight to a file and never played
+  (`/api/diag/voice.wav`).
+- `analyze` measures a real recording.
+
+```bash
+python3 tools/audio_lab.py lab --clips DIR --variants current,open+gain --distances 0.3,1,2
+```
+
+```bash
+curl -o rec.wav http://<phone>:5000/api/audio/raw.wav
+```
+
+```bash
+python3 tools/audio_lab.py analyze rec.wav --stt
+```
+
+Hardware tips for outdoors:
+- Point the INMP441's sound hole at the speaker and keep it uncovered.
+- A small foam cover over the hole cuts wind noise a lot.
+- Within about 1 m works best.
+- Hindi and Marathi accuracy is limited by the NVIDIA speech model even from close up; a Gemini key
+  (Settings → AI) improves it.
+
 ## 5. Diagnostics and tools
 
 ```bash

@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/static/icon-192.png">
   <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-  <link rel="stylesheet" href="/static/app.css?v=18">
+  <link rel="stylesheet" href="/static/app.css?v=19">
 </head>
 <body>
   <header class="topbar">
@@ -162,8 +162,20 @@
       <div class="card">
         <div class="card-head"><h2>Microphone</h2><span class="hint">last recording</span></div>
         <div class="meter big"><div id="levelBar2"></div></div>
+        <div class="mic-verdict" id="micVerdict"></div>
         <div class="stats" id="micStats"></div>
+        <ul class="mic-tips" id="micTips"></ul>
         <audio id="lastAudio" controls preload="none"></audio>
+      </div>
+      <div class="card" id="micTestCard">
+        <div class="card-head"><h2>Mic test</h2><span class="hint">how well it hears you</span></div>
+        <p class="hint">Pick a sentence, tap <b>Start</b>, then hold <b>D7</b> on the keychain and read it out. Nothing is saved as
+          notes or chat. Try it at <b>30 cm, 1 m and 2 m</b>, indoors and outside, and compare the results below.</p>
+        <div class="seg wide" id="micTestSeg"></div>
+        <p class="mic-sentence" id="micSentence"></p>
+        <div class="phone-row"><input id="micLabel" placeholder="Where? e.g. balcony, 1 m" maxlength="30"><button class="btn primary" id="micStart">Start</button></div>
+        <div id="micResult"></div>
+        <ul class="mic-history" id="micHistory"></ul>
       </div>
       <div class="card">
         <div class="card-head"><h2>Test the full pipeline</h2></div>
@@ -274,6 +286,6 @@
   </nav>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=18" defer></script>
+  <script src="/static/app.js?v=19" defer></script>
 </body>
 </html>

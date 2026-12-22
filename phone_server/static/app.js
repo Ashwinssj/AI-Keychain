@@ -142,6 +142,7 @@ function handle(m) {
       S.events = m.events || [];
       S.music = m.music || null; S.musicAt = Date.now();
       S.phone = m.phone || null; renderPhone();
+      S.micTest = m.mic_test || {}; renderMicTest();
       renderDevice(); renderPipeline(); renderMic(); renderLog(); renderMusic();
       $("#about").textContent = `Server v${m.server.version} · model ${m.server.model}`;
       break;
@@ -161,6 +162,7 @@ function handle(m) {
     case "error": toast(m.msg, true); break;
     case "music": S.music = m.music; S.musicAt = Date.now(); renderMusic(); break;
     case "phone": S.phone = m.phone; renderPhone(); break;
+    case "mic_test": onMicTest(m); break;
     case "kc_mode": if (S.music) S.music.mode = m.mode; renderMusic(); break;
     case "toast": toast(m.msg); break;
   }
@@ -702,16 +704,80 @@ $("#runChecks").addEventListener("click", async (e) => {
 });
 function renderMic(newRecording = false) {
   const m = S.mic?.last || {};
+  const has = (k) => m[k] !== undefined && m[k] !== null;
+  const db = (v) => `${Math.round(v)} dBFS`;
   const items = [
-    ["Length", m.seconds != null ? `${m.seconds.toFixed(1)} s` : "—"],
-    ["Peak", m.peak_dbfs != null && m.seconds ? `${m.peak_dbfs.toFixed(0)} dBFS` : "—"],
-    ["Average", m.rms_dbfs != null && m.seconds ? `${m.rms_dbfs.toFixed(0)} dBFS` : "—"],
-    ["Auto gain", m.gain ? `×${m.gain.toFixed(1)}` : "—"],
-    ["Verdict", !m.seconds ? "no recording yet" : m.silent ? "too quiet / silent" : m.peak_dbfs < -35 ? "quiet — speak closer" : "good"],
+    ["Length", m.seconds ? `${m.seconds.toFixed(1)} s` : "—"],
+    ["Your voice", has("voice_dbfs") ? db(m.voice_dbfs) : "—"],
+    ["Background", has("noise_dbfs") ? db(m.noise_dbfs) : "—"],
+    ["Voice above noise", has("snr_db") ? `${Math.round(m.snr_db)} dB` : "—"],
+    ["Speech heard", has("speech_s") ? `${m.speech_s.toFixed(1)} s` : "—"],
+    ["Wind / rumble", has("wind_pct") ? `${m.wind_pct}%` : "—"],
+    ["Clipping", has("clip_pct") ? `${m.clip_pct}%` : "—"],
+    ["Audio received", has("received_pct") ? `${m.received_pct}%` : "—"],
+    ["Pieces used", has("pieces_kept") ? `${m.pieces_kept} kept · ${m.pieces_unclear} unclear · ${m.pieces_dropped} noise` : "—"],
+    ["Words", has("words") ? `${m.words}` : "—"],
   ];
   $("#micStats").innerHTML = items.map(([k, v]) => `<div class="stat"><small>${k}</small><b>${v}</b></div>`).join("");
+  const verdict = m.verdict || (m.seconds ? "" : "no recording yet");
+  const v = $("#micVerdict");
+  v.textContent = verdict ? `Recording quality: ${verdict}` : "";
+  v.className = "mic-verdict " + (verdict === "good" ? "good" : verdict === "fair" ? "fair" : verdict ? "poor" : "");
+  $("#micTips").innerHTML = (m.tips || []).map((x) => `<li>${esc(x)}</li>`).join("");
   if (newRecording || !$("#lastAudio").src) $("#lastAudio").src = `/api/audio/last.wav?t=${Date.now()}`;
 }
+
+/* ------------------------------------------------------------------ mic test */
+const MIC_SENTENCES = [
+  { label: "English", text: "Let's finalise the budget for the new website by Friday, and share it with the whole team." },
+  { label: "हिंदी", text: "कल सुबह दस बजे टीम मीटिंग होगी, सबको समय पर आना है।" },
+  { label: "मराठी", text: "उद्या दुपारी आपण ग्राहकांना नवीन डिझाइन दाखवणार आहोत." },
+];
+let micPick = 0;
+const micTests = (() => { try { return JSON.parse(localStorage.getItem("micTests") || "[]"); } catch { return []; } })();
+function renderMicTest() {
+  const st = S.micTest || {};
+  $("#micTestSeg").innerHTML = MIC_SENTENCES.map((s, i) => `<button data-i="${i}" class="${i === micPick ? "on" : ""}">${s.label}</button>`).join("");
+  $("#micSentence").textContent = MIC_SENTENCES[micPick].text;
+  $("#micStart").textContent = st.armed ? "Cancel" : "Start";
+  const last = st.last;
+  const box = $("#micResult");
+  if (st.armed) {
+    box.innerHTML = `<p class="mic-heard">Waiting… hold <b>D7</b> on the keychain and read the sentence.</p>`;
+  } else if (last) {
+    const r = last.report || {};
+    box.innerHTML = `<div class="mic-score"><b>${last.accuracy}%</b><span>of the words heard right${last.label ? ` · ${esc(last.label)}` : ""}</span></div>
+      <p class="mic-heard">Heard: “${esc(last.heard || "(nothing)")}”</p>
+      <p class="mic-heard">Voice ${Math.round(r.voice_dbfs ?? 0)} dBFS · background ${Math.round(r.noise_dbfs ?? 0)} dBFS ·
+        ${Math.round(r.snr_db ?? 0)} dB apart · wind ${r.wind_pct ?? 0}% · ${esc(r.verdict || "")}</p>`;
+  } else box.innerHTML = "";
+  $("#micHistory").innerHTML = micTests.slice(0, 8).map((x) =>
+    `<li><span>${esc(x.label || "test")} · ${fmtTime(x.ts)}</span><span>${x.accuracy}% · SNR ${x.snr} dB · ${esc(x.verdict)}</span></li>`).join("");
+}
+function onMicTest(m) {
+  S.micTest = S.micTest || {};
+  if ("armed" in m) S.micTest.armed = m.armed;
+  if (m.test) {
+    S.micTest.armed = false;
+    S.micTest.last = m.test;
+    const r = m.test.report || {};
+    micTests.unshift({ label: m.test.label, ts: m.test.ts, accuracy: m.test.accuracy, snr: Math.round(r.snr_db ?? 0), verdict: r.verdict || "" });
+    try { localStorage.setItem("micTests", JSON.stringify(micTests.slice(0, 20))); } catch {}
+    toast(`Mic test: ${m.test.accuracy}% of words right`);
+  }
+  renderMicTest();
+}
+$("#micTestSeg").addEventListener("click", (e) => {
+  const b = e.target.closest("button[data-i]");
+  if (!b) return;
+  micPick = +b.dataset.i;
+  renderMicTest();
+});
+$("#micStart").addEventListener("click", () => {
+  if (S.micTest?.armed) { wsSend({ t: "mic_test", cancel: true }); return; }
+  if (!S.device.connected) { toast("Keychain offline — switch it on first", true); return; }
+  wsSend({ t: "mic_test", text: MIC_SENTENCES[micPick].text, label: $("#micLabel").value.trim() || MIC_SENTENCES[micPick].label });
+});
 $("#pipeTest").addEventListener("submit", (e) => {
   e.preventDefault();
   const text = $("#pipeTestInput").value.trim();
