@@ -1133,6 +1133,8 @@ final class Brain {
             // is Mimo" instruction every time (tested 3/3), so the AI never sees those
             if ("assistant".equals(m.optString("role")) && (SELF_NAME.matcher(c).find() || (c.contains("Mimo") || c.contains("mimo"))
                 && Llm.OTHER_SELF.matcher(c).find())) continue;
+            // refusals ("I don't have information about...", "I'm here to help with phone tasks"): the model copies them
+            if ("assistant".equals(m.optString("role")) && REFUSAL.matcher(c).find()) continue;
             // an answer in a different script from its question (English asked, Hindi answered): a bad example
             if ("assistant".equals(m.optString("role")) && lastUser != null && Text.hasDevanagari(lastUser) != Text.hasDevanagari(c)) continue;
             if ("user".equals(m.optString("role"))) lastUser = c;
@@ -1144,6 +1146,10 @@ final class Brain {
     private static final java.util.regex.Pattern SELF_NAME =
         java.util.regex.Pattern.compile("(?i)nemotron|developed by nvidia|an? (large )?language model (developed|created|trained|made) by"
             + "|nvidia.{0,40}(trained|developed|created|made|built|प्रशिक्षित|विकसित|बनाया)|(trained|developed|created|made|built).{0,40}nvidia");
+    private static final java.util.regex.Pattern REFUSAL = java.util.regex.Pattern.compile(
+        "(?i)i don'?t have (specific|detailed|any|much|enough)? ?(information|info|details|knowledge|access)|"
+        + "not in my knowledge|here to help with (your )?phone tasks|i can only help with|i'?m not able to (provide|answer)|"
+        + "can'?t see (pictures|images|photos)");
     private static final java.util.regex.Pattern CALL_WORDS =
         java.util.regex.Pattern.compile("(?i)\\b(call|phone|ring|dial)\\b|कॉल|फोन|फ़ोन");
     private static final java.util.regex.Pattern CALLING_REPLY =
