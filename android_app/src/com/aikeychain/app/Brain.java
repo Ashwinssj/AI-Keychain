@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * the Android app so the keychain works with nothing but the phone.
  */
 final class Brain {
-    static final String VERSION = "2.8.0-phone";
+    static final String VERSION = "2.8.1-phone";
     static final int WS_PORT = 8765, HTTP_PORT = 5000, DISCOVERY_PORT = 8766;
     private static final String TAG = "AIKC";
     private static Brain instance;
@@ -242,6 +242,7 @@ final class Brain {
 
     private Brain(Context ctx) {
         this.ctx = ctx;
+        Awake.ready(ctx);
         this.prefs = ctx.getSharedPreferences("aikc_brain", Context.MODE_PRIVATE);
         this.dataDir = new File(ctx.getFilesDir(), "data");
         this.store = new Store(dataDir);
@@ -263,7 +264,10 @@ final class Brain {
 
     // ------------------------------------------------------------------ lifecycle
     synchronized void start() {
-        if (running) return;
+        if (running) {                             // the watchdog looks in every ten minutes: time for what is still waiting for the internet
+            if (recorder.meetings.unwritten()) Awake.hold(75_000);
+            return;
+        }
         running = true;
         boolean first = !resumed;
         resumed = true;
@@ -478,6 +482,7 @@ final class Brain {
         int kind = data[0] & 0xff;
         if (kind == 0x01) {
             Meeting m = c.meeting;
+            if (m != null || c.recording) Awake.hold(60_000);
             if (m != null) recorder.audio(c, m, data, 1, data.length - 1);                     // every second goes to a file
             else if (c.recording && c.audio.size() < 16000 * 2 * 90) c.audio.write(data, 1, data.length - 1);   // chat: 60 s at most
             if (c.recording) segmentFeed(c, data, 1, data.length - 1);

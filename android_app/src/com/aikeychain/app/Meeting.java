@@ -63,6 +63,8 @@ final class Meeting {
     volatile long lastAudioAt;
     long pausedMs, pausedAt;            // pauses pressed by the user: total, and since when (0 = not paused)
     int receivedPct = 100;              // share of the recording that made it over the Wi-Fi link
+    private long sleptBefore;           // how long the phone had slept when this began, and when its notes were written (see Awake)
+    long sleptAfter;
     String lang = "auto", noteId = "", error = "";
     volatile String waiting = "";       // why it is not moving right now ("no internet"); not stored
     final List<String> condensed = new java.util.concurrent.CopyOnWriteArrayList<>();   // parts of a long transcript, ready for the notes; not stored
@@ -85,6 +87,7 @@ final class Meeting {
         m.test = test;
         m.recording = true;
         m.startedAt = m.lastAudioAt = System.currentTimeMillis();
+        m.sleptBefore = Awake.slept();
         m.out = new BufferedOutputStream(new FileOutputStream(m.wav), 32768);
         m.out.write(header(0));
         m.cutter = new WindowCutter(0);
@@ -108,6 +111,8 @@ final class Meeting {
             m.startedAt = o.optLong("started_at");
             m.lastAudioAt = Math.max(o.optLong("last_audio_at"), m.wav.lastModified());
             m.receivedPct = o.optInt("received_pct", 100);
+            m.sleptBefore = o.optLong("slept_before");
+            m.sleptAfter = o.optLong("slept_after");
             m.pausedMs = o.optLong("paused_ms");
             m.pausedAt = o.optLong("paused_at");
             m.testNote = o.optJSONObject("test_note");
@@ -271,6 +276,8 @@ final class Meeting {
     // ------------------------------------------------------------------ results
     synchronized List<Window> windows() { return new ArrayList<>(windows); }
     synchronized double seconds() { return samples / (double) RATE; }
+    /** How long the phone slept from the start of the recording until its notes were written. Should be next to nothing. -1 = not known. */
+    long sleptSeconds() { return sleptBefore == 0 ? -1 : Math.max(0, (finished ? sleptAfter : Awake.slept()) - sleptBefore) / 1000; }
 
     synchronized void result(Window w, String text, String result, String engine) {
         w.text = text == null ? "" : text;
@@ -408,6 +415,7 @@ final class Meeting {
         condensed.clear();
         finished = false;
         waiting = "";
+        sleptBefore = Awake.slept();
         save(false);
     }
 
@@ -420,6 +428,7 @@ final class Meeting {
                     .put("swing", Math.round(w.swing * 10) / 10.0).put("text", w.text).put("result", w.result).put("engine", w.engine));
                 json = new JSONObject().put("id", id).put("lang", lang).put("recording", recording).put("finished", finished)
                     .put("test", test).put("paused_ms", pausedMs).put("paused_at", pausedAt).put("started_at", startedAt).put("last_audio_at", lastAudioAt).put("received_pct", receivedPct)
+                    .put("slept_before", sleptBefore).put("slept_after", sleptAfter)
                     .put("note_id", noteId).put("error", error).put("windows", a).putOpt("test_note", testNote).toString();
             } catch (Exception e) {
                 return;

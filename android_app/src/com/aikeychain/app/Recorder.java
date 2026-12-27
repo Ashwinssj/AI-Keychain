@@ -516,7 +516,7 @@ final class Recorder implements Meetings.Host {
         JSONArray w = new JSONArray();
         for (Meeting.Window x : m.windows()) w.put(Brain.obj("at", x.from / Meeting.RATE, "s", Math.round(x.seconds() * 10) / 10.0,
             "speech_s", x.speechMs / 1000.0, "swing", Math.round(x.swing), "result", x.result, "engine", x.engine, "tries", x.tries, "chars", x.text.length()));
-        return describe(m).put("transcript", m.transcript()).put("received_pct", m.receivedPct).put("error", m.error).put("windows", w)
+        return describe(m).put("transcript", m.transcript()).put("received_pct", m.receivedPct).put("phone_slept_s", m.sleptSeconds()).put("error", m.error).put("windows", w)
             .put("note", m.testNote == null ? JSONObject.NULL : m.testNote);
     }
 }

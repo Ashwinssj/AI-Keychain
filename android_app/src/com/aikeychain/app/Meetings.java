@@ -50,6 +50,7 @@ final class Meetings {
     }
 
     private static final int PARALLEL = 2, GIVE_UP_AFTER = 6;
+    private static final int PATIENCE = 12;                                    // tries in a row (about ten minutes); after that the phone may sleep in between
     private static final long[] BACKOFF_MS = {3000, 8000, 20000, 40000, 60000};
     private static final long KEEP_BYTES = 1L << 30, MIN_FREE = 500L << 20;    // up to 1 GB of recordings (about 9 hours) ...
     private static final int KEEP_COUNT = 20;                                  // ... of at most 20 meetings
@@ -128,6 +129,7 @@ final class Meetings {
     /** The recording is over unless the keychain is back by then. */
     private void closeUnlessBack(final Meeting m, long ms) {
         final long since = m.detachedAt;
+        Awake.hold(ms + 5000);
         clock.schedule(() -> host.notBack(m, since), ms, TimeUnit.MILLISECONDS);
     }
 
@@ -188,6 +190,8 @@ final class Meetings {
     synchronized List<Meeting> open() { return new ArrayList<>(open); }
     private synchronized boolean isOpen(String id) { for (Meeting m : open) if (m.id.equals(id)) return true; return false; }
     synchronized boolean recording() { for (Meeting m : open) if (m.recording) return true; return false; }
+    /** Something was recorded and is not written down yet. */
+    synchronized boolean unwritten() { for (Meeting m : open) if (!m.recording) return true; return false; }
 
     /** Every meeting that is still on the phone, oldest first. */
     List<Meeting> all() {
@@ -247,6 +251,7 @@ final class Meetings {
                 }
             }
             if (waiting) {
+                if (failures <= PATIENCE) Awake.hold(Math.min(holdUntil - now, 60_000) + 5000);
                 if (wake != null) wake.cancel(false);
                 wake = clock.schedule(this::pump, holdUntil - now + 20, TimeUnit.MILLISECONDS);
             }
@@ -280,6 +285,7 @@ final class Meetings {
 
     private void work(Meeting m, List<Meeting.Window> ws) {
         Meeting.Window first = ws.get(0);
+        Awake.hold(120_000);
         try {
             List<Heard> h = host.hear(m.read(first.from, ws.get(ws.size() - 1).to), m, ws);
             for (int i = 0; i < ws.size(); i++) {
@@ -330,9 +336,11 @@ final class Meetings {
 
     private void finish(Meeting m, int tries, int waits) {
         if (m.finished) return;
+        Awake.hold(60_000);
         try {
             m.waiting = "";
             host.finish(m, tries);
+            m.sleptAfter = Awake.slept();
             m.finished = true;
             m.save(true);
             synchronized (this) { open.remove(m); finishing.remove(m.id); }
@@ -341,6 +349,7 @@ final class Meetings {
             m.waiting = t.getMessage() == null ? "a problem" : t.getMessage();
             boolean patient = t instanceof Retry && ((Retry) t).patient;
             long wait = t instanceof Retry && ((Retry) t).afterMs > 0 ? ((Retry) t).afterMs : BACKOFF_MS[Math.min(waits, BACKOFF_MS.length - 1)];
+            if (waits <= PATIENCE) Awake.hold(Math.min(wait, 60_000) + 5000);
             clock.schedule(() -> finisher.submit(() -> finish(m, patient ? tries : tries + 1, waits + 1)), wait, TimeUnit.MILLISECONDS);
         }
         try { host.progress(m); } catch (Throwable ignored) { }

@@ -366,6 +366,7 @@ final class Llm {
         long t0 = System.currentTimeMillis();
         HttpURLConnection c = null;
         try {
+            Awake.hold(60_000);
             if (!GEMINI.enter(who)) return fail(t0, "The speech service is busy.", 429);
             count();
             if (geminiModel > 0 && t0 - geminiModelSince > 6 * 3_600_000L) geminiModel = 0;       // maybe the best one is back
@@ -386,6 +387,7 @@ final class Llm {
             c.setRequestMethod("POST");
             c.setConnectTimeout(10000);
             c.setReadTimeout((int) (45000 + 300 * seconds));
+            Awake.hold(75_000 + (long) (300 * seconds));
             c.setDoOutput(true);
             c.setFixedLengthStreamingMode(before.length + (wav.length + 2) / 3 * 4 + after.length);
             c.setRequestProperty("x-goog-api-key", geminiKey);
@@ -635,7 +637,9 @@ final class Llm {
         byte[] data = payload.toString().getBytes(StandardCharsets.UTF_8);
         Result last = fail(t0, "AI request failed.", NO_NETWORK);
         for (int attempt = 0; attempt < opt.tries; attempt++) {
+            Awake.hold(60_000);
             if (!NVIDIA.enter(opt.who)) return fail(t0, "The AI service is busy.", 429);
+            Awake.hold(opt.timeoutMs + 30_000L);
             HttpURLConnection c = null;
             try {
                 c = (HttpURLConnection) new URL(URL_CHAT).openConnection();
