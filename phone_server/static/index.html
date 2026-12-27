@@ -11,7 +11,7 @@
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/static/icon-192.png">
   <link rel="apple-touch-icon" href="/static/apple-touch-icon.png">
-  <link rel="stylesheet" href="/static/app.css?v=21">
+  <link rel="stylesheet" href="/static/app.css?v=26">
 </head>
 <body>
   <header class="topbar">
@@ -28,6 +28,15 @@
   <main id="main">
     <!-- ============================ DEVICE ============================ -->
     <section class="view active" id="view-device" aria-label="Device">
+      <div class="card stops-card" id="stopsCard" hidden>
+        <h2 id="stopsTitle"></h2>
+        <p id="stopsText"></p>
+        <p id="stopsHowOff">Allow it once: open the list <b>App Launch</b> (in the phone's app <b>Phone Master</b>) and switch on <b>AI Keychain</b>.</p>
+        <p id="stopsHowClosed">You can stop this: open the phone's <b>recent apps</b>, tap the name <b>AI Keychain</b> above its picture and choose <b>Lock</b>. A small padlock on the icon shows that it worked.</p>
+        <button class="btn primary" id="stopsOpen">Open the list</button>
+        <button class="btn" id="stopsDone"></button>
+      </div>
+
       <div class="card mode-card" id="modeCard" hidden>
         <div class="card-head"><h2>Keychain mode</h2><span class="hint" id="modeHint"></span></div>
         <div class="seg wide big" id="modeSeg">
@@ -131,6 +140,7 @@
           <button class="btn ghost danger" id="notesClear">Clear</button>
         </div>
       </div>
+      <div id="meetingsNow" class="list"></div>
       <div id="notesList" class="list"></div>
     </section>
 
@@ -151,6 +161,19 @@
         <input id="chatInput" placeholder="Message the AI…" autocomplete="off">
         <button class="btn primary" type="submit" aria-label="Send">Send</button>
       </form>
+    </section>
+
+    <!-- ============================ CLAUDE ============================ -->
+    <section class="view" id="view-claude" aria-label="Claude">
+      <div class="card">
+        <div class="card-head"><h2>Claude on the laptop</h2><span class="chip" id="claudeState">not connected</span></div>
+        <p class="hint" id="claudeHint"></p>
+      </div>
+      <div id="claudeAnswers" class="list"></div>
+      <div class="card" id="claudeSessions" hidden>
+        <div class="card-head"><h2>Sessions</h2><span class="hint">the newest ones on the laptop</span></div>
+        <ul class="addr" id="claudeList"></ul>
+      </div>
     </section>
 
     <!-- ============================ DIAGNOSE ============================ -->
@@ -255,8 +278,11 @@
         <label class="field"><span>NVIDIA API key</span><input type="password" id="setKey" placeholder="leave blank to keep current" autocomplete="off"></label>
         <p class="hint" id="keyState"></p>
         <label class="field"><span>Model</span><input id="setModel" autocomplete="off"></label>
-        <label class="field"><span>Google Gemini API key (optional: much better Hindi and Marathi recognition)</span><input type="password" id="setGemini" placeholder="leave blank to keep current" autocomplete="off"></label>
+        <label class="field" id="googleKey"><span>Google key for Hindi and Marathi speech (recommended)</span><input type="password" id="setGemini" placeholder="leave blank to keep current" autocomplete="off"></label>
         <p class="hint" id="geminiState"></p>
+        <p class="hint">Without it, speech goes to NVIDIA's model, which is made for English. Get a free key at <b>aistudio.google.com/apikey</b>.
+          With a free key Google may use the recordings to improve its products, and people may review them; with a paid key it doesn't.
+          <button type="button" class="linkbtn" id="geminiOff" hidden>Remove the Google key</button></p>
         <label class="field"><span>Vosk model folder</span><input id="setVosk" autocomplete="off"></label>
         <button class="btn primary" type="submit">Save settings</button>
       </form>
@@ -270,9 +296,14 @@
             <tr><td>Writing notes / thinking</td><td>—</td><td>—</td><td>Cancel</td></tr>
             <tr><td>Notes summary</td><td>Record another meeting</td><td>—</td><td>Tap: next page · Hold: close</td></tr>
             <tr><td>AI Chat</td><td>New topic</td><td>Hold to talk, release to send</td><td>Tap: next page · Hold: exit</td></tr>
+            <tr><td>Status card</td><td>AI assistant / music</td><td>Switch Wi-Fi</td><td>Clock</td></tr>
+            <tr class="for-claude" hidden><td>Clock</td><td>Eyes</td><td>Eyes</td><td>Claude sessions</td></tr>
+            <tr class="for-claude" hidden><td>Claude sessions</td><td>Previous</td><td>Open</td><td>Tap: next · Hold: eyes</td></tr>
+            <tr class="for-claude" hidden><td>Claude session</td><td>Tap: last answer again · Hold: stop</td><td>Hold to talk</td><td>Tap: next page / list · Hold: eyes</td></tr>
+            <tr class="for-claude" hidden><td>Send to Claude?</td><td>Turn the page</td><td>Next page, and at the end: send (only on the keychain itself)</td><td>Don't send</td></tr>
           </tbody>
         </table>
-        <p class="hint">Tap = under 0.8 s · Hold = 0.8 s or longer (a progress bar on the OLED shows what a hold will do). Meeting notes are saved automatically. If the phone link drops during a meeting, the keychain keeps recording and continues when it reconnects. After 10 idle minutes the eyes fall asleep — any button wakes them.</p>
+        <p class="hint">Tap = under 0.8 s · Hold = 0.8 s or longer (a progress bar on the OLED shows what a hold will do). Meeting notes are saved automatically. If the link to the phone drops during a meeting, the keychain waits for it (up to 100 seconds) and then goes on; only what is said in between is missing. Without internet the recording waits safely on the phone and is written down later. After 10 idle minutes the eyes fall asleep — any button wakes them.</p>
       </div>
       <p class="about" id="about"></p>
     </section>
@@ -282,11 +313,12 @@
     <button data-view="device" class="on"><svg viewBox="0 0 24 24"><rect x="6" y="3" width="12" height="18" rx="3"/><circle cx="10" cy="9" r="1.4"/><circle cx="14" cy="9" r="1.4"/></svg><span>Device</span></button>
     <button data-view="notes"><svg viewBox="0 0 24 24"><path d="M6 3h9l3 3v15H6z"/><path d="M9 10h6M9 14h6M9 18h4"/></svg><span>Notes</span></button>
     <button data-view="chat"><svg viewBox="0 0 24 24"><path d="M4 5h16v11H9l-5 4z"/></svg><span>Chat</span></button>
+    <button data-view="claude" id="tabClaude" hidden><svg viewBox="0 0 24 24"><rect x="4" y="4" width="16" height="11" rx="2"/><path d="M2 19h20M9 8l2 2-2 2M13 12h2"/></svg><span>Claude</span></button>
     <button data-view="diag"><svg viewBox="0 0 24 24"><path d="M3 12h4l3-7 4 14 3-7h4"/></svg><span>Diagnose</span></button>
     <button data-view="settings"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1 7 17M17 7l2.1-2.1"/></svg><span>Settings</span></button>
   </nav>
 
   <div class="toast" id="toast" role="status" aria-live="polite"></div>
-  <script src="/static/app.js?v=22" defer></script>
+  <script src="/static/app.js?v=28" defer onerror="setTimeout(() => location.reload(), 1500)"></script>
 </body>
 </html>

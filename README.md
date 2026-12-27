@@ -7,31 +7,38 @@ hotspot), or optionally as a Python server on a laptop. The same mobile UI lets 
 control and diagnose the keychain.
 
 - **AI Notes (D6) = meeting recorder.** Press D6 and let the meeting run (up to 3 hours, tap D6 to
-  pause/resume). The audio goes to the brain in 16 ms chunks and is transcribed piece by piece at each
-  pause, with the words appearing live on the OLED and in the app. Hold D6 to finish: the AI writes
-  the notes (title, summary, key points, decisions, action items) and saves them automatically with the
-  full transcript. If the link drops mid-meeting, the keychain keeps recording and continues when it
-  reconnects; the brain saves what it has if it doesn't come back.
+  pause/resume). The sound is stored on the phone as it arrives and written down in the background, with
+  the words appearing on the OLED and in the app a little later. Hold D6 to finish: the AI writes the
+  notes (title, summary, key points, decisions, action items) and saves them with the full transcript.
+  You can use the keychain for something else meanwhile; the notes pop up when they are ready. How it
+  works: [Meetings](#meetings-from-the-microphone-to-the-notes).
 - **AI Chat (D7) = a normal conversation.** Hold D7 while you talk, release to send. Same conversation
   as the app's Chat tab.
-- **Languages.** Speech is recognised from the keychain's own mic by Google Gemini when a Gemini API
-  key is set in Settings (best for Hindi and Marathi), otherwise by NVIDIA's `nemotron-3-nano-omni`
-  model; offline Vosk is the English fallback. With NVIDIA, English is accurate, Hindi works best with
-  the language set to Hindi, and Marathi is unreliable. For English meetings, setting the language to
-  English avoids stray Devanagari words.
+- **Languages.** Speech from the keychain's own mic is recognised by Google's speech model when a Google
+  key is set (Settings → AI settings; a free one will do), otherwise by NVIDIA's `nemotron-3-nano-omni`.
+  NVIDIA's is made for English: Hindi comes out right only close to the mic, and Marathi is unreliable. **For
+  meetings in Hindi or Marathi, add a Google key.** What the speech model wasn't sure of is marked `(?)`.
+  For English meetings, setting the language to English avoids stray Devanagari words.
 - **Screen only, no sound.** Notes and replies are shown on the phone screen and (romanized) on the
   OLED. Nothing is ever played on the phone's or laptop's speaker.
 - **Pause detection.** The room's noise floor is the quietest 15 % of the last 3 s, so the gaps
   between sentences are found even with a fan or traffic in the background.
 - **Link drops.** If Wi-Fi drops during a meeting the keychain keeps the meeting open, rejoins (about
-  7 s), and the brain continues the same notes. Words spoken while the link is down are lost.
-- **Noise protection.** A piece is only transcribed if it has speech-like loudness swings; borderline
-  pieces are first checked for clarity, and known invented sentences are dropped. Unclear audio gives
-  "Couldn't hear - speak closer" instead of made-up text.
+  7 s), and the phone continues the same recording. Words spoken while the link is down are lost. If the
+  keychain doesn't come back, the notes are written from what was recorded and say from when on it is missing.
+- **Noise protection.** Only sound with speech-like loudness swings is transcribed, and every answer of the
+  speech model is checked for getting stuck ("yes yes yes yes …") and for invented sentences. In the AI chat,
+  unclear audio gives "Couldn't hear - speak closer" instead of made-up text.
 - **Eyes**: animated robot eyes are the home screen and react to what happens.
+- **Clock**: a full-screen clock with weekday and date. Press D10 for the status card, D10 again for the
+  clock. It follows the phone's time zone and 12/24-hour setting.
+- **Claude** (optional): the Claude Code sessions on your laptop. Open one on the keychain, speak a command, check your
+  words, send them; a short answer comes back on the OLED, the full one in the app. It needs a small helper on the
+  laptop: [laptop_helper/README.md](laptop_helper/README.md).
 
-Both brains have the same features: the Python server in `phone_server/` (laptop) and the Android app
-in `android_app/` (phone). Check either one without the keychain:
+The Android app in `android_app/` is the full version. The Python server in `phone_server/` (laptop) has the same
+screens, notes and chat, but still the simple recorder of before: nothing below about [Meetings](#meetings-from-the-microphone-to-the-notes)
+applies to it. Check either one without the keychain:
 
 ```bash
 python3 phone_server/tools/replay_check.py --clips <folder of 16 kHz mono WAVs>
@@ -78,8 +85,9 @@ Add to Home screen**. It opens full-screen like a native app.
 | Tab | What you can do |
 |---|---|
 | **Device** | Live mirror of the OLED (watch the eyes animate). Remote D6/D7/D10 buttons (tap *or* hold, the firmware times them like real presses). Live AI pipeline (Listen → Transcribe → Think → Reply) with mic level. Change the eye mood. Keychain status: Wi-Fi signal, IP, firmware, uptime, memory |
-| **Notes** | Every saved note, with search, copy, delete and export. Ask a question by typing and save the answer |
+| **Notes** | What is being recorded or written down right now, and every saved note with its transcript: search, copy, **Transcribe again**, delete, export. Paste or type text to turn it into notes |
 | **Chat** | The shared AI Chat conversation (🔑 keychain / 📱 phone). Replies can also appear on the keychain. **New topic** resets context |
+| **Claude** | Only on the phone itself, and only when it is paired with the [laptop helper](laptop_helper/README.md): the full answers to what you told Claude from the keychain, and the newest sessions |
 | **Diagnose** | One-tap system check: server, API key, speech model, keychain link, round-trip latency, AI answer time. Microphone report and playback of the last recording. Send a test question through the keychain. Live log of the whole system |
 | **Settings** | Server addresses, API key (write-only, never shown back), model, button guide |
 
@@ -91,6 +99,16 @@ WebSocket, discovery, and the same mobile UI. A foreground service keeps it runn
 screen off (notification "AI Keychain brain is on"). **No laptop and no Termux are needed.**
 
 - On first start it asks to ignore battery optimisation. Allow it, so Android doesn't stop the brain.
+- **Infinix, Tecno and itel phones need one more switch:** Phone Master → **App Launch** → **AI Keychain** on. These
+  phones end running apps soon after the screen goes dark, and without this switch they refuse every restart
+  (`AutoStart Limit` in the phone's log). The keychain then finds no phone until somebody opens the app. The app notices
+  it afterwards and shows a card on the Device tab with a button that opens the list.
+- With that switch on, the app comes back by itself when the phone ends it, and a meeting goes on in the same recording:
+  the keychain waits 100 seconds for the phone.
+- **Lock the app on these phones as well:** open the recent apps, tap the name **AI Keychain** above its picture →
+  **Lock**. A small padlock on the icon shows that it worked. Otherwise the phone's memory cleaner (it looks around once
+  a minute) ends the app again and again as soon as it has run for five minutes, and a running recording loses about 3
+  seconds each time. The app shows a card for this too when it happens twice within a day.
 - Settings → **Switch server** lets you point the app at the laptop server instead, and turn the
   phone brain off or on.
 - Notes and chat live on the phone. Export them from the Notes tab.
@@ -204,7 +222,29 @@ The BOOT button on the XIAO (GPIO 9):
 Automatic (times in `config.h`):
 - The screen goes dark after **12 min** untouched.
 - It switches off after **30 min** untouched, with a 15 s warning.
-- Neither happens while recording, waiting for an answer, or playing music in music mode.
+- Neither happens while recording, waiting for an answer, or playing music in music mode. "Untouched" counts from
+  the end of the meeting or the music, not from the last press before it.
+- Music only counts while the phone is connected and says that it plays. When the phone leaves during a song, or its
+  player doesn't react to a press on play, the keychain rests like any other unused one.
+- A meeting that stays paused for **2 hours** was forgotten: it is finished and the notes are written.
+- A notification lights a dark screen for 6 s, also one that was turned off with BOOT.
+
+**If it cannot start** (ESP-IDF firmware). The screen keeps its last picture while the chip restarts, so a
+keychain that fails again and again looks frozen on "Starting". It notices that now:
+
+| What goes wrong | What it does |
+|---|---|
+| The voltage collapses when the radio starts (tired or empty battery) | Starts again with a gentler radio. After the third time in a row: "Battery low – Please charge me", then off. On a computer's USB port it starts anyway. |
+| It crashes or hangs | Restarts by itself, after a hang within 15 s. After three crashes in a row it waits 15 s, then 30, 60 and 120 s, and switches off after the seventh. |
+| BOOT is still held from switching on | "Let go of BOOT"; the radio starts only then. |
+| It takes long to start (no Wi-Fi: 15 s) | BOOT works meanwhile: hold it for 2 s to switch off. |
+
+- During such a wait, any button except BOOT means "go on now".
+- A start counts as good after one minute.
+- Why it started and what the last crash was: `BOOTINFO` on the console. The phone gets it with every connection.
+- **A frozen picture that ignores every button** means the chip is in its flashing mode: BOOT was down at the
+  moment the power came back. Press RESET alone. No firmware can prevent this one, so don't hold BOOT while you
+  press RESET or plug in the battery.
 
 Limits and upgrades:
 - **"Off" is light sleep, not zero.** The ESP32-C3 can only wake from deep sleep on GPIO 0–5, and BOOT
@@ -225,8 +265,31 @@ Wiring is unchanged:
 | OLED SDA / SCL | D4 / D5 |
 | Talk / Save / Next buttons | D6 / D7 / D10 (other leg → GND) |
 
+The firmware exists in two builds that behave the same:
+
+| Build | Folder | Version | For |
+|---|---|---|---|
+| **Native ESP-IDF** | `firmware_idf/` | 3.x | the keychain |
+| Arduino | `arduino/ai_keychain_note_taker/` | 2.x | the way back |
+
+Both compile the same `config.h`, `buttons.h`, `app.*`, `ui.*`, `claude.*` and `wallclock.*` from the Arduino folder: what
+buttons and messages do, every screen, the clock. Below that the ESP-IDF build has its own native parts.
+
 Edit `arduino/ai_keychain_note_taker/config.h` (Wi-Fi name and password, and the first-guess
-server IP), then:
+server IP), then build and flash with ESP-IDF v5.5 (installed in `~/esp/esp-idf`):
+
+```bash
+. ~/esp/esp-idf/export.sh && idf.py -C firmware_idf build
+```
+
+```bash
+. ~/esp/esp-idf/export.sh && idf.py -C firmware_idf -p /dev/ttyACM0 flash
+```
+
+Saved Wi-Fi networks and settings survive, in both directions. After changing `sdkconfig.defaults`, delete
+`firmware_idf/sdkconfig` before building.
+
+**Back to the Arduino build:**
 
 ```bash
 ./bin/arduino-cli compile -b esp32:esp32:XIAO_ESP32C3:PartitionScheme=huge_app arduino/ai_keychain_note_taker
@@ -244,6 +307,8 @@ the app (Settings → Keychain Wi-Fi) or over USB serial (`WIFI ssid|password`, 
 `WIFI-LIST`, `RESCAN`, `SERVER 192.168.43.1`). If the saved server is unreachable, the keychain
 finds it by itself within a few seconds.
 
+Shared and Arduino files (`arduino/ai_keychain_note_taker/`):
+
 | Module | Job |
 |---|---|
 | `config.h` | everything you might want to change |
@@ -252,6 +317,21 @@ finds it by itself within a few seconds.
 | `net.*` | Wi-Fi (multiple networks) and WebSocket task, outgoing/incoming queues, server discovery, OLED mirror |
 | `ui.*` | SH1106 OLED: RoboEyes animation and widgets through one frame hook |
 | `app.*` | the state machine: buttons × screens × server messages × timers |
+| `wallclock.*` | time and time zone from the phone, else from the internet |
+| `claude.*` | the Claude pages: the sealed channel to the laptop helper, the sessions, the command waiting for D7 |
+
+Native files (`firmware_idf/`):
+
+| Module | Job |
+|---|---|
+| `main/main.cpp` | start-up order, main loop, extra console commands |
+| `main/audio.cpp`, `net.cpp`, `power.cpp` | the ESP-IDF versions of the Arduino files with the same names |
+| `main/boot_guard.*` | failed starts, crash reports (see Power) |
+| `main/supervisor.*`, `settings.*` | watchdog over the main, microphone and network tasks; saved settings |
+| `components/link` | Wi-Fi station, WebSocket client, no waiting without a limit |
+| `components/display` | SH1106 driver: sends only what changed, asks the panel twice a second whether it still runs, sets it up again if not |
+| `components/arduino_compat` | the small part of the Arduino language the shared files use (`String`, `millis`…) |
+| `test_host/<name>/run.sh` | eight tests on the computer, no keychain needed: buttons, screens and rest times, switching on and off (both builds), network, display, clock, microphone… |
 
 ## 4. Buttons
 
@@ -266,12 +346,68 @@ on the OLED shows what will happen.
 | **Notes summary** | record another meeting | — | tap: next page · hold: close |
 | **AI Chat** | new topic | hold to talk, release to send | tap: next page · hold: exit |
 | **Music (music mode)** | previous track | play / pause | tap: next track · hold: status card |
-| **Status card** | switch AI assistant ↔ music mode | switch Wi-Fi (Automatic → each saved network) | back |
+| **Status card** | switch AI assistant ↔ music mode | switch Wi-Fi (Automatic → each saved network) | clock |
+| **Clock** | any button → back (with a paired laptop, D10 → Claude) | | |
+| **Claude: the sessions** | previous | open | tap: next · hold: eyes |
+| **Claude: one session** | tap: last answer, next page · hold: stop | hold to talk | tap: back · hold: eyes |
+| **Claude: your words** | turn the page | next page; when all were shown: **send** | don't send |
 | **Sleep** | any button → wake | | |
 | **Call card (CALL?)** | next match | call | cancel |
 | **Any screen: BOOT** | tap: screen off / on · hold 2 s: power off · hold 1 s when off: power on | | |
 
 Moods: Neutral, Happy, Curious, Annoyed, Sad, Sleepy.
+
+**The clock** gets the time and the time zone from the phone at every connection and once an hour, so it moves
+with you. Without the phone it asks an internet time server and keeps the last time zone (India until a phone
+says otherwise). After being switched off it runs on by itself and shows `~` in front of the time until it has
+been confirmed.
+
+## Meetings: from the microphone to the notes
+
+What happens on the phone (app 2.7) while a meeting runs, and why nothing gets lost on the way:
+
+1. **Stored first.** Every bit of sound is written to `audio.wav` the moment it arrives. Everything after this step
+   works from that file, so a slow internet, a full request limit, an app that was ended or a flat battery cost time,
+   not words.
+2. **Cut at quiet moments** into parts of 15 to 28 seconds. Each part has its time in the transcript (`[12:40] …`).
+3. **Written down in the background**, also when you already use the keychain for something else. "Busy" or "no
+   internet" means wait and try again; the Notes tab says what it is waiting for.
+4. **Checked.** An answer that got stuck in one word, stops early, leaves out a passage or has far fewer words than
+   somebody spoke is asked for again, in smaller parts or from the other service. With the NVIDIA model every part is
+   written down twice: words that were really said come out the same again, invented ones don't. What isn't sure is
+   marked `(?)`, and the note tells how much was understood.
+5. **Notes.** The AI gets the whole transcript (a long one in sections first) and writes title, summary, key points,
+   decisions and action items. They are in English as a rule, also for a mixed meeting; for notes in Hindi or Marathi
+   choose that language in the settings.
+
+- The recordings of the last 20 meetings stay on the phone (at most 1 GB, about 9 hours). **Transcribe again** on a
+  note does it all once more, for example after adding a Google key. Notes that were better before are kept.
+- Thrown away without a note: less than 5 seconds, or less than a minute in which nobody spoke.
+- **Google key** (Settings → AI settings, from https://aistudio.google.com/apikey): the free plan allows about 300
+  requests a day, enough for three meetings of three hours. When they are used up, NVIDIA's model takes over until
+  the next day. With a free key Google may use the recordings to improve its products, and people may review them;
+  with a paid key (about $0.20 per hour of meeting) it doesn't.
+- How well it understands depends most on the distance. Measured with a made-up 5-minute meeting in three languages
+  and NVIDIA's model: 97 % of the English words right, 77 % of the Hindi and 59 % of the Marathi ones around a table;
+  88, 44 and 31 % with everybody further away.
+
+### Meeting test without playing any sound: `tools/meeting_lab.py`
+
+It builds a meeting out of single sentences (invented people and numbers, English, Hindi and Marathi mixed, at
+different distances, with echo and noise), sends it to the phone the way the keychain does, and counts how many words
+come out right. The phone treats it as a test: no note, and the real keychain isn't touched.
+
+```bash
+python3 tools/meeting_lab.py voices --clips DIR
+```
+
+```bash
+python3 tools/meeting_lab.py build --clips DIR --minutes 20 --out meeting.wav
+```
+
+```bash
+python3 tools/meeting_lab.py play meeting.wav --speed 20 --drop 300:20 --pause 600:10 --delete
+```
 
 ## Recording quality: open rooms and outdoors
 
@@ -338,8 +474,8 @@ Hardware tips for outdoors:
 - Point the INMP441's sound hole at the speaker and keep it uncovered.
 - A small foam cover over the hole cuts wind noise a lot.
 - Within about 1 m works best.
-- Hindi and Marathi accuracy is limited by the NVIDIA speech model even from close up; a Gemini key
-  (Settings → AI) improves it.
+- Hindi and Marathi accuracy is limited by the NVIDIA speech model even from close up. A Google key helps
+  (see [Meetings](#meetings-from-the-microphone-to-the-notes)).
 
 ## 5. Diagnostics and tools
 
@@ -357,7 +493,30 @@ python3 phone_server/tools/device_sim.py --wav some_16k_mono.wav  # full server 
 
 Serial console commands (115200 baud, type `HELP`): `STATUS`, `TEXT:<question>`,
 `CHAT:<message>`, `BTN D6|D7|D10 tap|long|down|up`, `MOOD 0-5`, `SHOT`, `WIFI`, `WIFI-DEL`,
-`WIFI-LIST`, `RESCAN`, `SERVER`, `REBOOT`.
+`WIFI-LIST`, `RESCAN`, `SERVER`, `CLOCK`, `CLAUDE`, `CLAUDE-KEY`, `POWEROFF`, `REBOOT`. Only in the ESP-IDF build: `BOOTINFO`, `TASKS`
+(stack room), `POWEROFF <seconds>` (comes back by itself), `TEST …` (provokes crashes, hangs and voltage dips).
+
+### Keychain test bench: `tools/keychain_bench.py`
+It plays the phone for the real keychain (USB cable, same Wi-Fi) and walks it through every screen and feature,
+the same way each time: what it sends, how fast, and the exact picture on the OLED. No sound, no calls, no notes. What
+the microphone hears meanwhile is measured and thrown away (`--keep-audio` keeps it).
+
+```bash
+python3 tools/keychain_bench.py run --out backup/keychain-bench/new --long
+```
+
+```bash
+python3 tools/keychain_bench.py compare backup/keychain-bench/arduino_2.9.1 backup/keychain-bench/new
+```
+
+- `run --rounds 10`: the same again and again, looking for lost memory.
+- `guard`: switching off and on, crashes, hangs, an empty battery, a crawling network.
+- `starts --count 60`: restarts it many times: an orderly restart, a hard reset, a crash, in turns. Every start must
+  reach the phone.
+- `idle`: half an hour untouched (doze, dark screen, automatic off).
+- `claude`: the Claude pages with the laptop helper, in throwaway sessions and without asking Claude's servers.
+- `phone`: points the keychain back at the phone (its app must be running). The other commands put back the address
+  that was set before.
 
 ## 6. What was broken, and the fix
 
@@ -367,9 +526,17 @@ Serial console commands (115200 baud, type `HELP`): `STATUS`, `TEXT:<question>`,
 | Pressing SAVE disconnected the keychain | `last_exchange` assigned inside the handler without `global` raised `UnboundLocalError` and killed the socket | New `hub` keeps the state; notes stored in `notes.json` |
 | Keychain kept dropping ("keepalive ping timeout") | Vosk and the HTTP call blocked the asyncio loop for seconds | Blocking work runs in worker threads |
 | Garbled transcriptions | Firmware read 256 samples every 20 ms from a 16 kHz stream, so ~20% of the audio was lost. The audio was also quiet (−26 dBFS) with a DC offset | Dedicated mic task drains DMA continuously, removes DC and adds gain. The server normalizes levels |
+| Of a 22-minute meeting only 90 seconds were in the notes | The recorder kept the sound in memory and stopped at 90 s; a new recording, a question or a cancelled wait threw the rest away | The sound goes to a file as it arrives, for up to 3 hours, and everything else works from that file, also after a restart |
+| "hi hi hi hi", one word 145 times | NVIDIA's speech model gets stuck on Hindi and Marathi from a distance, and each part got the text before it as a hint, so it copied the repeats | No hint any more; a check for repeats; every part is written down twice and compared; Google's speech model if a key is set |
+| Notes with sentences nobody said, or in the wrong language | A failed or empty answer went to the offline English model, which makes English words out of anything; sample sentences of the instruction leaked into the text | A failed part is tried again later instead; no sample sentences; parts that aren't sure are marked `(?)` |
+| Program code `{"title": …` as a note | The answer was cut off at its length limit and stored as it was | More room, long meetings in sections, cut answers are repaired or asked for again; old notes of this kind are shown properly |
+| The app opened without buttons that work, or with empty lists | Right after a start the page came out of the browser's cache before the brain answered, and got the page itself instead of its script | The app opens the page when the brain answers; page and script are cached together; what could not be loaded is loaded as soon as the brain is there |
 | D6 started and immediately paused the recording | Start and pause were handled on the same press in the same loop pass | One state machine with edge-based buttons ("the press that started it") |
 | D7 in chat sent empty audio ("[no speech detected]") | Entering chat on D7 *press* while D7 was still held started push-to-talk at once | Chat opens on release, talk needs a fresh press, recordings under 0.35 s are dropped |
 | Text overwritten by the eyes, "Connected" stuck on screen | Animation and text both drew to the display with flags patched on top | One screen manager. Overlays drawn in a single frame hook |
+| After lying unused, the keychain sat on "Starting" and BOOT did nothing | Several faults look the same: the battery collapsed each time the radio started, so it restarted for ever; switching on waited without limit for BOOT to be released; BOOT held too long switched it off again; BOOT down during a full power loss puts the chip into its flashing mode | Failed starts are counted and end with "Battery low" and off; the wait has a limit; a press from switching on is ignored; the radio starts only when BOOT is up |
+| Left alone with the phone gone, it stayed on until the battery was empty | Things that count as "in use" and never ended: a song that was playing when the phone left, a press on play that the phone's player ignored, a meeting paused and forgotten | Music counts only while the phone is there and says that it plays; a pause ends after 2 hours |
+| Notifications on a dark screen only lit it up for a moment | Their age was computed against an older clock reading, and after 12 untouched minutes the screen went dark again at once. After a tap on BOOT they left it lit for minutes | Drawn with the current time; the screen stays on while one is showing and is dark again after it |
 | Battery always ~93% | Read GPIO1, which the XIAO ESP32C3 doesn't connect to anything | Shown as "no battery sensor" until a divider is wired (see `config.h`) |
 | Animation froze while (re)connecting | Blocking WebSocket connect in the main loop | Network runs in its own FreeRTOS task |
 | Notes saved into a folder literally called `~` | `NOTES_FILE=~/…` was not expanded | Paths expanded; data in `phone_server/data/` |

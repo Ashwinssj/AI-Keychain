@@ -1,9 +1,11 @@
 #include "ui.h"
 
 #include "audio.h"
+#include "claude.h"
 #include "config.h"
 #include "net.h"
 #include "perf.h"
+#include "wallclock.h"
 
 #include <Wire.h>
 #include <Adafruit_GFX.h>
@@ -14,6 +16,7 @@
 // its internal display() call lands here too: overlays + mirror for free.
 // ---------------------------------------------------------------------------
 static void drawOverlays();
+static bool notForTheMirror();
 
 class Oled : public Adafruit_SH1106G {
  public:
@@ -26,7 +29,7 @@ class Oled : public Adafruit_SH1106G {
     gPerf.pushes++;
     gPerf.pushUsSum += us;
     if (us > gPerf.pushUsMax) gPerf.pushUsMax = us;
-    Net::offerFrame(getBuffer());
+    if (!notForTheMirror()) Net::offerFrame(getBuffer());
   }
 };
 
@@ -60,6 +63,7 @@ static constexpr int COLS = 20, LINES_PER_PAGE = 6, LINE_H = 9, BODY_Y = 11;
 
 // music
 static bool gMusicActive = false, gMusicPlaying = false, gMusicModeUi = false;
+static bool gMusicAsked = false;                  // "playing" is only what D7 asked for, the phone has not said so yet
 static uint32_t gMusicPos = 0, gMusicDur = 0, gMusicAt = 0, gMusicTitleAt = 0;
 static char gMusicApp[18] = "", gMusicTitle[64] = "", gMusicArtist[64] = "";
 
@@ -88,12 +92,18 @@ static bool gPanelOff = false;
 // phone actions: notification pop-up + call confirmation
 static char gNotifApp[16] = "", gNotifTitle[42] = "", gNotifText[124] = "";
 static uint32_t gNotifAt = 0;
-static bool gNotifOn = false;
+static bool gNotifOn = false, gNotifSecret = false;
 static constexpr uint32_t NOTIF_MS = 6000;
 static char gChoiceKind[8] = "";
 static char gChoiceName[4][42], gChoiceSub[4][32];
 static uint8_t gChoiceN = 0, gChoiceIdx = 0;
 static uint32_t gChoiceAt = 0, gChoiceMs = 1;
+
+// the command for Claude that waits for D7
+static uint32_t gCardMs = 1;
+static uint8_t gCardPage = 0, gCardPages = 1, gCardSeen = 1;      // the page shown, of how many, and how many were shown so far
+static const char* gCardHint = nullptr;
+static uint32_t gCardHintAt = 0;
 
 // overlays
 static char gToast[48] = "";
@@ -392,18 +402,17 @@ static void drawNotify() {
 static void drawOverlays() {
   if (isEyeScreen(gScreen)) drawCaption();
   drawHold();
-  drawToast();
-  drawNotify();
+  if (gScreen != Screen::CLAUDE_ASK) drawToast();       // the phone or the network can cause one: it must not hide what D7 is about to send
+  drawNotify();                                         // D7 only closes this one
 }
 
 // ---------------------------------------------------------------------------
 // Widget screens
 // ---------------------------------------------------------------------------
-static void wrapReply() {
-  gLines = 0;
-  const char* t = gReply;
+static uint8_t wrapText(const char* t, uint16_t* lineStart, uint8_t* lineLen, uint8_t most) {   // COLS wide
+  uint8_t lines = 0;
   int n = strlen(t), i = 0;
-  while (i < n && gLines < 140) {
+  while (i < n && lines < most) {
     while (i < n && t[i] == ' ') i++;
     if (i >= n) break;
     int start = i, lastSpace = -1, j = i;
@@ -415,40 +424,51 @@ static void wrapReply() {
     if (j >= n || t[j] == '\n' || t[j] == ' ') end = j;
     else if (lastSpace > start) end = lastSpace;
     else end = j;
-    gLineStart[gLines] = start;
-    gLineLen[gLines] = end - start;
-    gLines++;
+    lineStart[lines] = start;
+    lineLen[lines] = end - start;
+    lines++;
     i = end;
     if (i < n && (t[i] == '\n' || t[i] == ' ')) i++;
   }
+  return lines;
+}
+
+static void wrapReply() {
+  gLines = wrapText(gReply, gLineStart, gLineLen, 140);
   if (!gLines) { gLineStart[0] = 0; gLineLen[0] = 0; gLines = 1; }
 }
 
 static uint8_t pageCount() { return (gLines + LINES_PER_PAGE - 1) / LINES_PER_PAGE; }
 
-static void drawReplyView() {
-  float target = gPage * LINES_PER_PAGE * LINE_H;
-  gScrollPx += (target - gScrollPx) * 0.45f;
-  if (fabsf(target - gScrollPx) < 0.6f) gScrollPx = target;
+// Text below a header, scrolling softly to the page that is wanted.
+static void drawPages(const char* t, const uint16_t* lineStart, const uint8_t* lineLen, int lines, int page, float& scroll) {
+  float target = page * LINES_PER_PAGE * LINE_H;
+  scroll += (target - scroll) * 0.45f;
+  if (fabsf(target - scroll) < 0.6f) scroll = target;
 
   char line[COLS + 1];
-  for (int i = 0; i < gLines; i++) {
-    int y = BODY_Y + i * LINE_H - (int)gScrollPx;
+  for (int i = 0; i < lines; i++) {
+    int y = BODY_Y + i * LINE_H - (int)scroll;
     if (y < 3 || y > 63) continue;
-    int n = gLineLen[i];
-    memcpy(line, gReply + gLineStart[i], n);
+    int n = lineLen[i];
+    memcpy(line, t + lineStart[i], n);
     line[n] = 0;
     text(0, y, line);
   }
   // scrollbar
-  uint8_t pages = pageCount();
+  uint8_t pages = (lines + LINES_PER_PAGE - 1) / LINES_PER_PAGE;
   if (pages > 1) {
     int trackY = 12, trackH = 52;
     int thumbH = max(6, trackH / pages);
-    int thumbY = trackY + (trackH - thumbH) * gPage / (pages - 1);
+    int thumbY = trackY + (trackH - thumbH) * page / (pages - 1);
     oled.drawFastVLine(126, trackY, trackH, WHITE);
     oled.fillRect(125, thumbY, 3, thumbH, WHITE);
   }
+}
+
+static void drawReplyView() {
+  drawPages(gReply, gLineStart, gLineLen, gLines, gPage, gScrollPx);
+  uint8_t pages = pageCount();
   char right[16];
   if (pages > 1) snprintf(right, sizeof(right), "%u/%u", gPage + 1, pages);
   else right[0] = 0;
@@ -460,8 +480,7 @@ static void drawReplyView() {
   if (!gReplyChat && gSaved) drawIcon(Icon::CHECK, gLang[0] ? 52 : 34, -1, BLACK);
 }
 
-static void drawChatIdle() {
-  // mic with expanding sound rings, then header/footer on top
+static void drawMic() {   // with expanding sound rings; room for a header and a footer
   int cx = 64, cy = 31;
   for (int k = 0; k < 2; k++) {
     int r = 11 + ((gNow / 40 + k * 15) % 30) / 2;
@@ -475,6 +494,10 @@ static void drawChatIdle() {
   oled.drawFastVLine(cx, cy + 4, 3, WHITE);
   oled.fillRect(0, 0, 128, 11, BLACK);
   oled.fillRect(0, 52, 128, 12, BLACK);
+}
+
+static void drawChatIdle() {
+  drawMic();
   char right[12];
   snprintf(right, sizeof(right), "#%u", gTurns);
   headerBar(gAiCaps, gTurns ? right : nullptr);
@@ -495,7 +518,8 @@ static void drawRecording() {
     text(12, 1, "REC");
   }
   char mode[12];
-  snprintf(mode, sizeof(mode), "%.6s%s%s", gRecChat ? gAiCaps : "MEET", gLang[0] ? " " : "", gLang);
+  const char* who = Claude::state().talking ? "CLAUDE" : gRecChat ? gAiCaps : "MEET";
+  snprintf(mode, sizeof(mode), "%.6s%s%s", who, gLang[0] ? " " : "", gLang);
   text(gRecPaused ? 56 : 40, 1, mode);
   char t[14];
   uint32_t s = gRecMs / 1000;
@@ -547,7 +571,7 @@ static void drawRecording() {
     uint32_t w = min<uint32_t>(128, gRecMs * 128 / MAX_RECORD_MS);
     oled.drawFastHLine(0, 52, w, WHITE);
   }
-  centerText(56, gRecChat ? "release D7 to send" : (gRecPaused ? "D6 resume|hold: done" : "D6 pause | hold: done"));
+  centerText(56, Claude::state().talking ? "release D7 when done" : gRecChat ? "release D7 to send" : (gRecPaused ? "D6 resume|hold: done" : "D6 pause | hold: done"));
 }
 
 static void drawInfo() {
@@ -577,20 +601,21 @@ static void drawInfo() {
   text(20, 44, buf);
   // hints: D6 switches the keychain mode, D7 switches Wi-Fi
   oled.fillRect(0, 54, 128, 10, WHITE);
-  centerText(55, gMusicModeUi ? "D6:AI mode D7:WiFi" : "D6:Music D7:WiFi", BLACK);
+  if (((gNow - gScreenSince) / 2500) % 2) centerText(55, "D10:Clock", BLACK);
+  else centerText(55, gMusicModeUi ? "D6:AI mode D7:WiFi" : "D6:Music D7:WiFi", BLACK);
 }
 
 // Text that scrolls when it doesn't fit (width in characters).
-static void marquee(int x, int y, int cols, const char* s, uint32_t since) {
+static void marquee(int x, int y, int cols, const char* s, uint32_t since, uint16_t color = WHITE) {
   int len = strlen(s);
   char line[24];
-  if (len <= cols) { text(x, y, s); return; }
+  if (len <= cols) { text(x, y, s, color); return; }
   int span = len + 4;
   uint32_t t = gNow - since;
   int off = t < 1500 ? 0 : ((t - 1500) / 220) % span;          // pause at the start, then scroll
   for (int i = 0; i < cols; i++) { int k = (off + i) % span; line[i] = k < len ? s[k] : ' '; }
   line[cols] = 0;
-  text(x, y, line);
+  text(x, y, line, color);
 }
 
 // ---------------------------------------------------------------------------
@@ -870,6 +895,233 @@ static void drawChoice() {
   rightText(128, 55, "NO");
 }
 
+// ---------------------------------------------------------------------------
+// Clock page - a bedside LED clock: seven-segment digits (unlit segments stay
+// faintly visible), a blinking colon, and the seconds as a row of 60 LEDs.
+// ---------------------------------------------------------------------------
+static constexpr int SEG_W = 21, SEG_H = 35, SEG_T = 5;
+
+static const char* const kDays[] = {"SUNDAY", "MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY", "SATURDAY"};
+static const char* const kMonths[] = {"JAN", "FEB", "MAR", "APR", "MAY", "JUN", "JUL", "AUG", "SEP", "OCT", "NOV", "DEC"};
+
+static uint8_t hour12(uint8_t h) { return h % 12 ? h % 12 : 12; }
+
+static void segment(int x, int y, int len, bool upright, bool lit) {   // x,y = start of the middle line
+  for (int r = -(SEG_T / 2); r <= SEG_T / 2; r++) {
+    int in = 1 + abs(r);
+    if (lit) {
+      if (upright) oled.drawFastVLine(x + r, y + in, len - 2 * in, WHITE);
+      else oled.drawFastHLine(x + in, y + r, len - 2 * in, WHITE);
+    } else if (r == 0) {                                               // the ghost of an LED that is off
+      for (int i = in + 2; i < len - in - 1; i += 4) oled.drawPixel(upright ? x : x + i, upright ? y + i : y, WHITE);
+    }
+  }
+}
+
+static void segDigit(int x, int y, int v) {                            // 0-9, 10 = dash, 11 = all off
+  static const uint8_t kOn[] = {0x3F, 0x06, 0x5B, 0x4F, 0x66, 0x6D, 0x7D, 0x07, 0x7F, 0x6F, 0x40, 0x00};   // bits A..G
+  uint8_t on = kOn[v];
+  const int h = SEG_T / 2, wide = SEG_W - 2 * h, tall = (SEG_H - 2 * h) / 2;
+  segment(x + h, y + h, wide, false, on & 0x01);                       // A
+  segment(x + SEG_W - 1 - h, y + h, tall + 1, true, on & 0x02);        // B
+  segment(x + SEG_W - 1 - h, y + h + tall, tall + 1, true, on & 0x04); // C
+  segment(x + h, y + h + 2 * tall, wide, false, on & 0x08);            // D
+  segment(x + h, y + h + tall, tall + 1, true, on & 0x10);             // E
+  segment(x + h, y + h, tall + 1, true, on & 0x20);                    // F
+  segment(x + h, y + h + tall, wide, false, on & 0x40);                // G
+}
+
+static void crtPowerOn();
+
+static void drawClock() {
+  Clock::Reading r = {};
+  bool known = Clock::read(r);
+  bool h24 = Clock::is24h();
+  char right[16];
+  snprintf(right, sizeof(right), "%u %s %u", r.day, kMonths[(r.month + 11) % 12], r.year);
+  headerBar(known ? kDays[r.weekday % 7] : "CLOCK", known ? right : nullptr);
+
+  int d[4] = {10, 10, 10, 10};
+  if (known) {
+    int h = h24 ? r.hour : hour12(r.hour);
+    d[0] = h / 10 ? h / 10 : (h24 ? 0 : 11);
+    d[1] = h % 10;
+    d[2] = r.minute / 10;
+    d[3] = r.minute % 10;
+  }
+  const int y = 16, gap = 4, step = SEG_W + gap, colonW = 10;
+  int x = (128 - (4 * step - 2 * gap + colonW + (h24 ? 0 : 14))) / 2;
+  segDigit(x, y, d[0]);
+  segDigit(x + step, y, d[1]);
+  int cx = x + 2 * step - gap + colonW / 2;
+  if (!known || !(r.second & 1)) {
+    oled.fillRect(cx - 2, y + 9, 4, 4, WHITE);
+    oled.fillRect(cx - 2, y + 22, 4, 4, WHITE);
+  }
+  x += 2 * step - gap + colonW;
+  segDigit(x, y, d[2]);
+  segDigit(x + step, y, d[3]);
+  if (known && !h24) text(x + 2 * step - 2, r.hour < 12 ? y : y + SEG_H - 7, r.hour < 12 ? "AM" : "PM");
+  if (known && !r.sure) text(0, y + 14, "~");     // it was switched off, and nobody has confirmed the time since
+
+  if (!known) {
+    centerText(56, "waiting for the phone");
+  } else {
+    for (int i = 0; i < 60; i++) {
+      if (i <= r.second) oled.drawFastVLine(4 + i * 2, 58, 4, WHITE);
+      else oled.drawPixel(4 + i * 2, 61, WHITE);
+    }
+  }
+  crtPowerOn();
+}
+
+// ---------------------------------------------------------------------------
+// Claude pages: the sessions on the laptop. What they show is in Claude::state().
+// ---------------------------------------------------------------------------
+static void claudeMark(int x, int y, const Claude::Session& s, uint16_t c) {   // what it is doing, 7x7
+  if (s.fresh && (gNow / 400) % 2) {                     // an answer nobody has read
+    oled.fillRect(x + 2, y, 2, 4, c);
+    oled.fillRect(x + 2, y + 5, 2, 2, c);
+    return;
+  }
+  switch (s.mark) {
+    case 'o':                                            // open on the laptop; its screen blinks while it is busy there
+    case 'b':
+      oled.drawRect(x + 1, y + 1, 5, 4, c);
+      if (s.mark == 'b' && (gNow / 400) % 2) oled.fillRect(x + 1, y + 1, 5, 4, c);
+      oled.drawFastHLine(x, y + 6, 7, c);
+      break;
+    case 'r':                                            // works for the keychain
+    case 'a': {
+      const char turn[2] = {"|/-\\"[(gNow / 150) % 4], 0};
+      text(x + 1, y, turn, c);
+      break;
+    }
+    case 'q':                                            // waits: an hourglass
+      for (int r = 0; r < 7; r++) { int w = abs(r - 3); oled.drawFastHLine(x + 3 - w, y + r, 2 * w + 1, c); }
+      break;
+  }
+}
+
+static void drawClaudeList() {
+  const Claude::State& c = Claude::state();
+  const char* why = !Net::linkUp() ? "phone offline" : !c.on ? "Laptop not connected" : !c.count ? (c.listed ? "No sessions yet" : "Loading...") : nullptr;
+  if (why) {
+    headerBar("CLAUDE", nullptr);
+    centerText(32, why);
+    return;
+  }
+  char right[8];
+  snprintf(right, sizeof(right), "%u/%u", c.at + 1, c.count);
+  headerBar("CLAUDE", right);
+  static uint8_t last = 0;
+  static uint32_t since = 0;
+  if (c.at != last || gScreenSince > since) { last = c.at; since = gNow; }
+  int top = constrain(c.at - 1, 0, max(0, c.count - 4));
+  for (int i = top; i < top + 4 && i < c.count; i++) {
+    const Claude::Session& s = c.list[i];
+    int y = 12 + (i - top) * 10;
+    bool chosen = i == c.at;
+    if (chosen) oled.fillRect(0, y - 1, 128, 10, WHITE);
+    claudeMark(1, y, s, chosen ? BLACK : WHITE);
+    char line[20];
+    snprintf(line, sizeof(line), "%s", s.title);
+    if (chosen) marquee(11, y, 19, s.title, since, BLACK);
+    else text(11, y, line);
+  }
+  centerText(55, c.list[c.at].info);
+}
+
+static void claudeHeader(const char* right) {             // which session this is about
+  const Claude::Session& s = Claude::state().one;
+  oled.fillRect(0, 0, 128, 11, BLACK);
+  headerBar("", right);
+  if (Claude::state().on) claudeMark(1, 1, s, BLACK);
+  marquee(11, 1, right[0] ? 18 - strlen(right) : 19, s.title, gScreenSince, BLACK);
+}
+
+static void drawClaudeOne() {
+  const Claude::State& c = Claude::state();
+  static float scroll = 0;
+  uint8_t pages = UI::claudePages();
+  char right[8] = "";
+  if (c.page && pages) {                                 // its last answer
+    uint16_t start[72];
+    uint8_t len[72];
+    uint8_t lines = wrapText(c.answer, start, len, 72);
+    drawPages(c.answer, start, len, lines, min(c.page, pages) - 1, scroll);
+    if (pages > 1) snprintf(right, sizeof(right), "%u/%u", min(c.page, pages), pages);
+  } else {
+    scroll = 0;
+    if (Claude::works(c.one)) {
+      if (c.one.mark != 'q') {
+        char t[10];
+        uint32_t s = (gNow - c.since) / 1000;
+        snprintf(t, sizeof(t), "%lu:%02lu", (unsigned long)(s / 60), (unsigned long)(s % 60));
+        oled.setTextSize(2);
+        oled.setTextColor(WHITE);
+        oled.setCursor((128 - (int)strlen(t) * 12) / 2, 16);
+        oled.print(t);
+        oled.setTextSize(1);
+        int at = (gNow / 10) % 240;                      // a light that runs to and fro
+        oled.drawFastHLine(0, 48, 128, WHITE);
+        oled.fillRect(at < 120 ? at : 240 - at, 46, 8, 5, WHITE);
+      } else {
+        claudeMark(61, 20, c.one, WHITE);
+      }
+      centerText(35, c.activity[0] ? c.activity : c.one.mark == 'q' ? "Waits for its turn" : "Working");
+      centerText(55, c.one.mark == 'a' ? "in the app" : "hold D6: stop");
+    } else {
+      drawMic();
+      const char* hint = !Net::linkUp() ? "phone offline" : !c.on ? "Laptop not connected" : "Hold D7 to talk";
+      if (c.on && pages && ((gNow - gScreenSince) / 2500) % 2) hint = "D6: last answer";
+      centerText(55, hint);
+    }
+  }
+  claudeHeader(right);
+}
+
+// What was understood, for which session. Four lines at a time; D7 goes on to the next ones and, when all have been
+// there, sends. D10 doesn't send.
+static constexpr int CARD_LINES = 4, CARD_MOST = Claude::kMaxWords / 11 + 2;   // two lines never hold less than 22 letters
+static int cardLines(uint16_t* start, uint8_t* len) {
+  int lines = wrapText(Claude::state().words, start, len, CARD_MOST);
+  gCardPages = max(1, (lines + CARD_LINES - 1) / CARD_LINES);
+  return lines;
+}
+static void drawClaudeCard() {
+  const Claude::State& c = Claude::state();
+  uint16_t start[CARD_MOST];
+  uint8_t len[CARD_MOST];
+  int lines = cardLines(start, len);
+  char right[8] = "", line[COLS + 1];
+  if (gCardPages > 1) snprintf(right, sizeof(right), "%d/%d", gCardPage + 1, gCardPages);
+  claudeHeader(right);
+  for (int i = 0; i < CARD_LINES && gCardPage * CARD_LINES + i < lines; i++) {
+    int k = gCardPage * CARD_LINES + i;
+    memcpy(line, c.words + start[k], len[k]);
+    line[len[k]] = 0;
+    text(0, 12 + i * 9, line);
+  }
+  // time left, and the labels under the buttons: like the call card
+  uint32_t el = gNow - gScreenSince;
+  int w = el >= gCardMs ? 0 : (int)(128 - (uint64_t)el * 128 / gCardMs);
+  for (int x = 0; x < w; x += 2) oled.drawPixel(x, 49, WHITE);
+  if (gCardHint && gNow - gCardHintAt < 1800) { centerText(55, gCardHint); return; }
+  if (gCardPages > 1) text(0, 55, "MORE");
+  bool all = UI::claudeAllSeen(), pulse = all && (gNow / 450) & 1;
+  if (pulse) oled.fillRoundRect(46, 53, 36, 11, 3, WHITE);
+  else oled.drawRoundRect(46, 53, 36, 11, 3, WHITE);
+  text(52, 55, all ? "SEND" : "NEXT", pulse ? BLACK : WHITE);
+  rightText(128, 55, "NO");
+}
+
+// The live picture in the phone app can be watched from the whole Wi-Fi. What Claude is told and answers is not in it.
+static bool notForTheMirror() {
+  return gScreen == Screen::CLAUDE || gScreen == Screen::CLAUDE_ONE || gScreen == Screen::CLAUDE_ASK ||
+         Claude::state().talking || (gNotifOn && gNotifSecret);
+}
+
 static void drawCustom() {
   oled.clearDisplay();
   switch (gScreen) {
@@ -883,6 +1135,10 @@ static void drawCustom() {
     case Screen::INFO: drawInfo(); break;
     case Screen::MUSIC: drawMusic(); break;
     case Screen::CHOICE: drawChoice(); break;
+    case Screen::CLOCK: drawClock(); break;
+    case Screen::CLAUDE: drawClaudeList(); break;
+    case Screen::CLAUDE_ONE: drawClaudeOne(); break;
+    case Screen::CLAUDE_ASK: drawClaudeCard(); break;
     default: break;
   }
   oled.display();
@@ -945,10 +1201,14 @@ const char* screenName() {
     case Screen::THINKING: return "THINKING";
     case Screen::REPLY: return "REPLY";
     case Screen::CHAT: return "CHAT";
-    case Screen::CHAT_REC: return "CHAT_REC";
+    case Screen::CHAT_REC: return Claude::state().talking ? "CLAUDE_REC" : "CHAT_REC";
     case Screen::SLEEP: return "SLEEP";
     case Screen::MUSIC: return "MUSIC";
     case Screen::CHOICE: return "CHOICE";
+    case Screen::CLOCK: return "CLOCK";
+    case Screen::CLAUDE: return "CLAUDE";
+    case Screen::CLAUDE_ONE: return "CLAUDE_ONE";
+    case Screen::CLAUDE_ASK: return "CLAUDE_ASK";
   }
   return "?";
 }
@@ -1020,6 +1280,7 @@ void setMusic(bool active, bool playing, uint32_t posMs, uint32_t durMs, const c
   if (strcmp(title, gMusicTitle) != 0 || strcmp(artist, gMusicArtist) != 0) gMusicTitleAt = millis();
   gMusicActive = active;
   gMusicPlaying = playing;
+  gMusicAsked = false;
   gMusicPos = posMs;
   gMusicDur = durMs;
   gMusicAt = millis();
@@ -1038,6 +1299,7 @@ void musicButton(uint8_t which) {
     if (gMusicPlaying) gMusicPos += now - gMusicAt;
     gMusicAt = now;
     gMusicPlaying = !gMusicPlaying;
+    gMusicAsked = gMusicPlaying;
   }
 }
 
@@ -1209,15 +1471,25 @@ void powerOnSplash() {
   pushRaw();
 }
 
-bool musicPlaying() { return gMusicActive && gMusicPlaying; }
+// The phone says "playing" again every 15 s. Nothing 20 s after D7: its player did not start.
+bool musicPlaying() {
+  if (gMusicAsked && millis() - gMusicAt > 20000) gMusicPlaying = gMusicAsked = false;
+  return gMusicActive && gMusicPlaying;
+}
 
 void notify(const char* app, const char* title, const char* text) {
   snprintf(gNotifApp, sizeof(gNotifApp), "%s", app);
   snprintf(gNotifTitle, sizeof(gNotifTitle), "%s", title);
   snprintf(gNotifText, sizeof(gNotifText), "%s", text);
+  for (char* c = gNotifText; *c; c++) if (*c == '\n') *c = ' ';      // it is cut into lines of 21 letters
   gNotifAt = millis();
+  gNotifSecret = false;
   gNotifOn = true;
   gLastCustomFrame = 0;
+}
+void notifySecret(const char* app, const char* title, const char* text) {
+  notify(app, title, text);
+  gNotifSecret = true;
 }
 bool notifyShowing() { return gNotifOn && millis() - gNotifAt < NOTIF_MS; }
 void dismissNotify() { gNotifOn = false; }
@@ -1234,6 +1506,32 @@ void setChoice(const char* kind, uint8_t count, const char* const* names, const 
   gChoiceMs = timeoutMs ? timeoutMs : 1;
 }
 void setChoiceIndex(uint8_t i) { gChoiceIdx = i; }
+
+uint8_t claudePages() {
+  const Claude::State& c = Claude::state();
+  if (!c.loaded || !c.answer[0]) return 0;
+  uint16_t start[72];
+  uint8_t len[72];
+  return (wrapText(c.answer, start, len, 72) + LINES_PER_PAGE - 1) / LINES_PER_PAGE;
+}
+void setClaudeCard(uint32_t timeoutMs) {
+  gCardMs = timeoutMs ? timeoutMs : 1;
+  uint16_t start[CARD_MOST];
+  uint8_t len[CARD_MOST];
+  cardLines(start, len);
+  gCardPage = 0;
+  gCardSeen = 1;
+  gCardHint = nullptr;
+}
+void claudeMore() {
+  gCardPage = (gCardPage + 1) % gCardPages;
+  gCardSeen = max<uint8_t>(gCardSeen, gCardPage + 1);
+}
+bool claudeAllSeen() { return gCardSeen >= gCardPages; }
+void claudeHint(const char* text) {
+  gCardHint = text;
+  gCardHintAt = millis();
+}
 
 void setSleeping(bool s) {
   if (s == gSleeping) return;

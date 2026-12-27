@@ -30,7 +30,7 @@ import java.util.concurrent.atomic.AtomicInteger;
  * the Android app so the keychain works with nothing but the phone.
  */
 final class Brain {
-    static final String VERSION = "2.1.0-phone";
+    static final String VERSION = "2.8.0-phone";
     static final int WS_PORT = 8765, HTTP_PORT = 5000, DISCOVERY_PORT = 8766;
     private static final String TAG = "AIKC";
     private static Brain instance;
@@ -39,6 +39,9 @@ final class Brain {
         if (instance == null) instance = new Brain(c.getApplicationContext());
         return instance;
     }
+
+    /** Is a meeting being recorded right now? */
+    static synchronized boolean recording() { return instance != null && instance.recorder.meetings.recording(); }
 
     final Context ctx;
     final SharedPreferences prefs;
@@ -63,11 +66,33 @@ final class Brain {
     private final JSONObject metrics = new JSONObject();
     private final AtomicInteger job = new AtomicInteger();
     private volatile long lastLevelEmit;
-    // a meeting whose keychain connection dropped: kept for a while so it can continue
-    private volatile KeychainServer.Conn pendingMeeting;
-    private volatile java.util.concurrent.ScheduledFuture<?> pendingTimer;
     private final java.util.concurrent.ScheduledExecutorService timers = Executors.newSingleThreadScheduledExecutor();
-    private static final int RESUME_WINDOW_S = 120;
+    final Recorder recorder;                  // meetings: recording, transcript and notes
+
+    // ---------------------------------------------------------------- Claude Code sessions on the laptop
+    /** Between the keychain and laptop_helper/. What is said and answered there goes into no log, and to no page but our own. */
+    final ClaudeLink claude = new ClaudeLink(new ClaudeLink.App() {
+        @Override public void claudeChanged() { emit(obj("t", "claude")); }
+        @Override public void claudeLog(String what) { log("claude", what, "info"); }
+    }, ClaudeLink.PORT);
+    /** Only the page inside this app gets this (as a cookie): others on the Wi-Fi and other apps can't read the answers. */
+    final String pageSecret = java.util.UUID.randomUUID().toString();
+
+    private File claudeKey() { return new File(ctx.getNoBackupFilesDir(), "claude.key"); }
+
+    /** "claude_helper.py pair" has put a key into the app's folder by USB cable? */
+    void takeClaudeKey() {
+        File dir = ctx.getExternalFilesDir(null);
+        String what = dir == null ? null : ClaudeLink.take(new File(dir, "claude.key"), claudeKey());
+        if (what == null) return;
+        log("claude", what, "info");
+        synchronized (this) { if (running) claude.start(ClaudeLink.kept(claudeKey())); }
+    }
+
+    /** A recording for Claude has the mode "claude:<number>". */
+    private static boolean forClaude(String mode) { return mode.startsWith("claude:"); }
+
+    private static String forLog(String mode, String words) { return forClaude(mode) ? "(for Claude)" : "'" + words + "'"; }
 
     // ---------------------------------------------------------------- music (now playing)
     static final class NowPlaying {
@@ -95,7 +120,8 @@ final class Brain {
     private final java.util.concurrent.atomic.AtomicInteger choiceSeq = new java.util.concurrent.atomic.AtomicInteger();
 
     // ---------------------------------------------------------------- guided mic test
-    private volatile JSONObject micTest;          // armed: the next keychain recording is scored against this text
+    private volatile JSONObject micTest;          // armed: what is said next with D7 is scored against this text
+    private volatile long micTestAt;
     private volatile JSONObject lastMicTest;
 
     // ---------------------------------------------------------------- call list: the only people AI Chat may call
@@ -201,8 +227,9 @@ final class Brain {
     static final class Client {
         final int id;
         final LinkedBlockingQueue<String> q = new LinkedBlockingQueue<>(400);
-        volatile boolean mirror;
+        volatile boolean mirror, behind;
         Client(int id) { this.id = id; }
+        void tell(String s) { if (!q.offer(s)) behind = true; }
     }
     final Map<Integer, Client> clients = new ConcurrentHashMap<>();
     private final AtomicInteger clientIds = new AtomicInteger();
@@ -210,6 +237,8 @@ final class Brain {
     private KeychainServer keychainServer;
     private HttpServer httpServer;
     private volatile boolean running;
+    private boolean resumed;
+    volatile JSONObject stops;                 // the phone switched the app off: see PhoneStops
 
     private Brain(Context ctx) {
         this.ctx = ctx;
@@ -217,7 +246,8 @@ final class Brain {
         this.dataDir = new File(ctx.getFilesDir(), "data");
         this.store = new Store(dataDir);
         this.speech = new Speech(ctx);
-        this.voice = new Voice(ctx, this);
+        this.voice = new Voice(ctx);
+        this.recorder = new Recorder(this);
         try {
             deviceInfo.put("connected", false);
             mic.put("level", 0).put("last", speech.lastStats);
@@ -235,6 +265,9 @@ final class Brain {
     synchronized void start() {
         if (running) return;
         running = true;
+        boolean first = !resumed;
+        resumed = true;
+        if (first) recorder.meetings.resumeAll();  // before the keychain can connect: it may continue one of them
         try {
             keychainServer = new KeychainServer(this);
             keychainServer.start();
@@ -246,35 +279,35 @@ final class Brain {
         } catch (Exception e) {
             log("server", "could not start: " + e.getMessage(), "error");
         }
-        worker.submit(() -> {
-            try {
-                File f = liveFile();
-                if (f.exists() && f.length() > 40) {
-                    String t;
-                    try (java.io.FileInputStream in = new java.io.FileInputStream(f)) { t = Llm.read(in).trim(); }
-                    log("notes", "recovering an unfinished meeting (" + t.length() + " characters)", "warn");
-                    meetingNotes(t, 0, "recovered", -1, false);
-                }
-            } catch (Exception ignored) { }
+        claude.start(ClaudeLink.kept(claudeKey()));
+        worker.submit(() -> {                      // the offline speech model: ready on disk, in memory only when it is used
+            if (!(cloudStt() ? speech.unpack() : speech.load())) log("stt", speech.error(), "warn");
         });
+        if (!first) return;                        // switched off and on again: the timers below are still running
+        stops = PhoneStops.look(ctx, prefs);
+        if (stops != null) log("server", stops.optString("kind").equals("off")
+            ? "this phone has switched the app off: it must be allowed in the phone's list of apps that may start by themselves"
+            : "this phone ends the app again and again to save memory: it must be locked in the view of the recent apps", "warn");
         // music + notifications: keep watching players and keep the listener attached (some phones drop it)
         timers.scheduleAtFixedRate(() -> MediaWatcher.keepAlive(ctx), 0, 30, java.util.concurrent.TimeUnit.SECONDS);
         timers.scheduleAtFixedRate(() -> {
             if (music.optBoolean("playing")) { lastNpLine = npLine(); deviceSend(lastNpLine); }
         }, 15, 15, java.util.concurrent.TimeUnit.SECONDS);
-        worker.submit(() -> {                      // unpack + load the speech model in the background
-            if (speech.load()) log("stt", "speech model ready", "info");
-            else log("stt", speech.error(), "warn");
-        });
+        timers.scheduleAtFixedRate(() -> deviceSend(timeLine()), 1, 1, java.util.concurrent.TimeUnit.HOURS);
+        timers.scheduleAtFixedRate(() -> { if (cloudStt()) speech.unloadIfIdle(180_000); }, 60, 60, java.util.concurrent.TimeUnit.SECONDS);
     }
 
     synchronized void stop() {
         running = false;
         if (keychainServer != null) keychainServer.stop();
         if (httpServer != null) httpServer.stop();
+        claude.stop();
     }
 
     boolean isRunning() { return running; }
+
+    /** The phone is short of memory: give back what isn't needed right now. */
+    void trimMemory() { worker.submit(() -> { if (cloudStt()) speech.unloadIfIdle(5000); }); }
 
     String apiKey() { return prefs.getString("api_key", ""); }
     String model() { return prefs.getString("model", Llm.DEFAULT_MODEL); }
@@ -283,7 +316,7 @@ final class Brain {
     String lang() { return prefs.getString("lang", "auto"); }
     boolean cloudStt() { return !"offline".equals(prefs.getString("stt", "cloud")); }
     String geminiKey() { return prefs.getString("gemini_key", ""); }
-    String speechEngine() { return geminiKey().isEmpty() ? "NVIDIA " + sttModel().replaceAll(".*/", "") : "Google gemini-flash-latest"; }
+    String speechEngine() { return geminiKey().isEmpty() ? "NVIDIA " + sttModel().replaceAll(".*/", "") : "Google " + Llm.geminiName(); }
     Llm llm() {
         Llm l = new Llm(apiKey(), model(), sttModel());
         l.geminiKey = geminiKey();
@@ -296,7 +329,7 @@ final class Brain {
 
     /** @return the cleaned name, or null if it isn't usable. */
     String setAiName(String name) {
-        String n = name == null ? "" : name.replaceAll("[^\\p{L}\\p{N} ]", "").trim().replaceAll("\\s+", " ");
+        String n = name == null ? "" : name.replaceAll("[^\\p{L}\\p{M}\\p{N} ]", "").trim().replaceAll("\\s+", " ");
         if (n.isEmpty()) return null;
         if (n.length() > 12) n = n.substring(0, 12).trim();
         prefs.edit().putString("ai_name", n).apply();
@@ -350,11 +383,11 @@ final class Brain {
 
     void emit(JSONObject o) {
         String s = o.toString();
-        for (Client c : clients.values()) c.q.offer(s);
+        for (Client c : clients.values()) c.tell(s);
     }
 
     private void emitMirror(String s) {
-        for (Client c : clients.values()) if (c.mirror) c.q.offer(s);
+        for (Client c : clients.values()) if (c.mirror) c.tell(s);
     }
 
     Client register() {
@@ -400,7 +433,18 @@ final class Brain {
         }
     }
 
+    /** The clock on the keychain: TIME:<unix seconds>|<minutes ahead of UTC here>|<12 or 24> */
+    private String timeLine() {
+        long now = System.currentTimeMillis();
+        return "TIME:" + now / 1000 + "|" + java.util.TimeZone.getDefault().getOffset(now) / 60000 + "|"
+            + (android.text.format.DateFormat.is24HourFormat(ctx) ? 24 : 12);
+    }
+
     void onDeviceConnected(KeychainServer.Conn c) {
+        if (c.bench) {                             // a test client next to the real keychain
+            c.sendText("WELCOME " + obj("server", VERSION, "time", System.currentTimeMillis() / 1000));
+            return;
+        }
         KeychainServer.Conn old = device;
         device = c;
         if (old != null && old != c) { log("keychain", "new connection replaces the previous one", "warn"); old.close(); }
@@ -414,22 +458,13 @@ final class Brain {
         c.sendFrame(0x2, bits != null ? artFrame(bits) : new byte[] { 0x03 });
         c.sendText(npLine());
         updateMirror();
+        claude.connected(c, c::sendText);
     }
 
     void onDeviceClosed(KeychainServer.Conn c) {
-        if (c.recording && "note".equals(c.mode)) {
-            c.recording = false;
-            cutSegment(c);
-            pendingMeeting = c;
-            final int j = job.get();
-            log("notes", "keychain dropped during a meeting - waiting " + RESUME_WINDOW_S + " s for it to come back", "warn");
-            pendingTimer = timers.schedule(() -> {
-                if (pendingMeeting != c) return;
-                pendingMeeting = null;
-                log("notes", "keychain did not return - writing notes from what was recorded", "warn");
-                sttQueue.submit(() -> finishUtterance(c, new byte[0], "note", j));
-            }, RESUME_WINDOW_S, java.util.concurrent.TimeUnit.SECONDS);
-        }
+        c.recording = false;
+        recorder.linkLost(c);
+        claude.closed(c);
         if (device == c) {
             device = null;
             setDeviceInfo(obj("connected", false, "off", c.bye != null, "disconnected_at", System.currentTimeMillis() / 1000.0));
@@ -442,10 +477,11 @@ final class Brain {
         if (data.length == 0) return;
         int kind = data[0] & 0xff;
         if (kind == 0x01) {
-            if (c.recording && c.audio.size() < 16000 * 2 * 90) {
-                c.audio.write(data, 1, data.length - 1);
-                segmentFeed(c, data, 1, data.length - 1);
-            }
+            Meeting m = c.meeting;
+            if (m != null) recorder.audio(c, m, data, 1, data.length - 1);                     // every second goes to a file
+            else if (c.recording && c.audio.size() < 16000 * 2 * 90) c.audio.write(data, 1, data.length - 1);   // chat: 60 s at most
+            if (c.recording) segmentFeed(c, data, 1, data.length - 1);
+            if (c.bench) return;
             bump("audio_bytes", data.length - 1);
             long now = System.currentTimeMillis();
             if (now - lastLevelEmit >= 80) {
@@ -469,8 +505,15 @@ final class Brain {
     void onDeviceText(KeychainServer.Conn c, String text) {
         text = text.trim();
         try {
-            if (text.startsWith("STAT ")) { setDeviceInfo(new JSONObject(text.substring(5))); return; }
+            if (c.bench && !text.startsWith("REC:") && !text.equals("CANCEL")) return;
+            if (text.startsWith("STAT ")) {
+                JSONObject st = new JSONObject(text.substring(5));
+                setDeviceInfo(st);
+                recorder.screen(c, st.optString("screen"));
+                return;
+            }
             if (text.equals("PING")) { c.sendText("PONG"); return; }
+            if (text.startsWith("CC:")) { claude.text(c, text); return; }
             if (text.startsWith("EVT ")) { log("keychain", text.substring(4), "info"); return; }
             if (text.startsWith("BYE")) {                // switching itself off; the link closes next
                 String why = text.length() > 4 ? text.substring(4) : "";
@@ -505,8 +548,12 @@ final class Brain {
             log("keychain", "<- " + text.substring(0, Math.min(80, text.length())), "info");
             if (text.startsWith("HELLO ")) {
                 setDeviceInfo(new JSONObject(text.substring(6)).put("off", false));   // it's back on
+                c.sendText(timeLine());
+                recorder.hello(c);
             } else if (text.startsWith("REC:START")) {
-                c.mode = text.endsWith("CHAT") ? "chat" : "note";
+                recorder.leave(c);
+                recorder.stopWaiting(c);
+                c.mode = text.startsWith("REC:START:CLAUDE:") ? "claude:" + text.substring(17) : text.endsWith("CHAT") ? "chat" : "note";
                 c.audio.reset();
                 c.seg.reset();
                 c.segMs = c.segSpeechMs = c.segSilenceMs = c.segCount = c.totalSpeechMs = c.segFrames = 0;
@@ -519,33 +566,41 @@ final class Brain {
                 c.piecesKept = c.piecesDropped = c.piecesUnclear = 0;
                 c.recStartedAt = System.currentTimeMillis();
                 c.pausedAt = c.pausedMs = 0;
-                if (real(c)) clearLiveFile();
                 synchronized (c.live) { c.live.setLength(0); }
                 c.segError = null;
-                c.recording = true;
                 job.incrementAndGet();
-                if (real(c)) setStage("listening", c.mode, null, null, null);
-            } else if (text.startsWith("REC:CONTINUE")) {
-                KeychainServer.Conn old = pendingMeeting;
-                if (old != null) {
-                    pendingMeeting = null;
-                    if (pendingTimer != null) pendingTimer.cancel(false);
-                    c.adopt(old);
-                    c.seg.reset();
-                    c.segMs = c.segSpeechMs = c.segSilenceMs = c.segFrames = 0;
-                    log("notes", "meeting continues after reconnect (" + c.audioMs / 1000 + " s so far)", "info");
-                    setStage("listening", "note", null, null, null);
-                    String all;
-                    synchronized (c.live) { all = c.live.toString(); }
-                    if (!all.isEmpty()) c.sendText("PARTIAL:" + Text.oledSafe(Text.hasDevanagari(all) ? Text.romanize(all) : all, 190));
+                if (c.mode.equals("note")) {
+                    if (real(c)) endMicTest("a meeting is being recorded");      // a test is read with D7: never take a meeting for one
+                    c.recording = recorder.start(c);
+                } else if (forClaude(c.mode)) {
+                    if (real(c)) { endMicTest("a command for Claude is being spoken"); setStage("idle", null, null, null, null); }   // an answer that was still coming is given up
+                    c.recording = claude.ready(c);
+                    if (!c.recording) { c.endedAt = System.currentTimeMillis(); c.sendText("ERR:Laptop not connected"); }
                 } else {
-                    onDeviceText(c, "REC:START:NOTE");       // nothing to continue: start fresh
+                    c.recording = true;
+                    if (real(c)) setStage("listening", c.mode, null, null, null);
                 }
+            } else if (text.startsWith("REC:CONTINUE")) {
+                c.mode = "note";
+                c.hpf.reset();
+                c.seg.reset();
+                c.segMs = c.segSpeechMs = c.segSilenceMs = c.segFrames = 0;
+                if (recorder.resume(c)) { c.recording = true; job.incrementAndGet(); }
+                else onDeviceText(c, "REC:START:NOTE");      // nothing to continue: start fresh
             } else if (text.equals("REC:PAUSE") || text.equals("REC:RESUME")) {
                 if (text.endsWith("PAUSE")) { cutSegment(c); c.pausedAt = System.currentTimeMillis(); }   // words so far appear right away
                 else if (c.pausedAt > 0) { c.pausedMs += System.currentTimeMillis() - c.pausedAt; c.pausedAt = 0; }
-                setStage(text.endsWith("PAUSE") ? "paused" : "listening", c.mode, null, null, null);
+                if (c.meeting != null) recorder.pause(c, text.endsWith("PAUSE"));
+                else if (real(c)) setStage(text.endsWith("PAUSE") ? "paused" : "listening", c.mode, null, null, null);
+            } else if (text.equals("REC:END") && c.meeting != null) {
+                c.recording = false;
+                bump("utterances", 1);
+                recorder.end(c);
             } else if (text.equals("REC:END")) {
+                if (!c.recording) {                         // the storage ran full, or the app was restarted in between
+                    if (System.currentTimeMillis() - c.endedAt > 60_000) c.sendText("ERR:Recording was cut off");
+                    return;
+                }
                 c.recording = false;
                 c.recEndedAt = System.currentTimeMillis();
                 cutSegment(c);
@@ -553,13 +608,14 @@ final class Brain {
                 c.audio.reset();
                 final int j = job.get();
                 final String mode = c.mode;
-                if (real(c)) { setStage("transcribing", mode, null, null, null); deviceSend("STAGE:transcribing"); }
+                if (real(c)) { if (!forClaude(mode)) setStage("transcribing", mode, null, null, null); deviceSend("STAGE:transcribing"); }
                 sttQueue.submit(() -> finishUtterance(c, pcm, mode, j));   // runs after the pieces
             } else if (text.equals("REC:CANCEL") || text.equals("CANCEL")) {
                 c.recording = false;
                 c.audio.reset();
                 job.incrementAndGet();
-                setStage("idle", null, null, null, null);
+                if (text.startsWith("REC:")) recorder.discard(c); else recorder.stopWaiting(c);
+                if (real(c)) setStage("idle", null, null, null, null);
             } else if (text.startsWith("ASK:")) {
                 String[] parts = text.split(":", 3);
                 if (parts.length == 3 && !parts[2].trim().isEmpty()) {
@@ -577,6 +633,7 @@ final class Brain {
             } else if (text.startsWith("MEDIA:")) {
                 String a = text.substring(6).toLowerCase(java.util.Locale.US);
                 if (!MediaWatcher.control(a)) c.sendText("ERR:No music app is playing");
+                else recorder.after(2, () -> c.sendText(npLine()));      // what the player really did, also if it did nothing
             } else if (text.startsWith("CHOICE:")) {
                 onChoice(text.substring(7));
             } else if (text.startsWith("MODE:SET:")) {
@@ -594,6 +651,14 @@ final class Brain {
         synchronized (metrics) { try { metrics.put(key, metrics.optLong(key) + by); } catch (Exception ignored) { } }
     }
 
+    /** Stop waiting for the test sentence: what is said from now on is a normal question or meeting again. */
+    private void endMicTest(String why) {
+        if (micTest == null) return;
+        micTest = null;
+        if (!why.isEmpty()) log("mic", "mic test ended: " + why, "info");
+        emit(obj("t", "mic_test", "armed", false));
+    }
+
     // ------------------------------------------------------------------ pipeline
     synchronized void setStage(String stage, String mode, String heard, String reply, String error) {
         try {
@@ -604,15 +669,30 @@ final class Brain {
             if (heard != null) p.put("heard", heard);
             if (reply != null) p.put("reply", reply);
             if (error != null) p.put("error", error);
+            p.remove("percent");
+            p.remove("waiting");
             pipeline = p;
             emit(obj("t", "pipeline", "pipeline", p));
         } catch (Exception ignored) { }
     }
 
+    /** The Device tab shows what the keychain is doing: a question typed in the app must not take it over meanwhile. */
+    private void stage(boolean typed, String stage, String mode, String heard, String reply, String error) {
+        KeychainServer.Conn c = device;
+        if (typed && (c != null && c.recording || recorder.onTab())) return;
+        setStage(stage, mode, heard, reply, error);
+    }
+
+    /** The Device tab says that a meeting is being recorded. */
+    synchronized boolean showsRecording() {
+        String s = pipeline.optString("stage");
+        return "note".equals(pipeline.optString("mode")) && (s.equals("listening") || s.equals("paused"));
+    }
+
     boolean isCurrent(int j) { return j == job.get(); }
 
     /** A recording from the keychain itself (not a file replayed for testing). */
-    private static boolean real(KeychainServer.Conn c) { return c.socket != null; }
+    private static boolean real(KeychainServer.Conn c) { return !c.bench; }
 
     // ------------------------------------------------------------------ piece-by-piece speech
     /** Energy-based pause detection on the live audio; each phrase is transcribed as soon as it ends. */
@@ -665,14 +745,13 @@ final class Brain {
         c.segMs = c.segSpeechMs = c.segSilenceMs = c.segFrames = 0;
         if (speechMs < 250) return;                      // nothing that looks like speech: never sent
         if (swing < 10) { c.piecesDropped++; return; }   // steady noise: never sent
+        if (c.meeting != null) { recorder.caption(c, c.meeting, piece); return; }
         final boolean borderline = swing < 22;           // faint or distant speech: the model checks it first
         final int j = job.get(), idx = ++c.segCount;
-        final String lang = lang();
+        final String lang = lang(), mode = c.mode;
         sttQueue.submit(() -> {
             if (j != job.get()) return;                                      // cancelled / new recording
-            String prior;
-            synchronized (c.live) { prior = c.live.toString(); }
-            String t = transcribePiece(piece, lang, prior, c, borderline);
+            String t = transcribePiece(piece, lang, c, borderline);
             if (t.isEmpty()) c.piecesUnclear++; else c.piecesKept++;
             if (j != job.get() || t.isEmpty()) return;
             String all;
@@ -681,26 +760,25 @@ final class Brain {
                 c.live.append(t);
                 all = c.live.toString();
             }
-            log("stt", String.format(java.util.Locale.US, "piece %d (%.1fs, swing %.0f dB): '%s'", idx, pieceMs / 1000.0, swing, t), "info");
+            log("stt", String.format(java.util.Locale.US, "piece %d (%.1fs, swing %.0f dB): %s", idx, pieceMs / 1000.0, swing, forLog(mode, t)), "info");
             if (!real(c)) return;                     // a replayed test: nothing on the keychain or in the app's cards
-            appendLiveFile(t);
             String tail = all.length() > 400 ? all.substring(all.length() - 400) : all;
             deviceSend("PARTIAL:" + Text.oledSafe(Text.hasDevanagari(tail) ? Text.romanize(tail) : tail, 190));
-            setLiveHeard(all);
+            if (!forClaude(mode)) setLiveHeard(all);
         });
     }
 
     /** Cloud speech for every language, offline Vosk as the English fallback. */
-    private String transcribePiece(byte[] raw, String lang, String prior, KeychainServer.Conn c, boolean borderline) {
+    private String transcribePiece(byte[] raw, String lang, KeychainServer.Conn c, boolean borderline) {
         JSONObject[] st = new JSONObject[1];
         byte[] clean = Speech.condition(raw, st);
         if (st[0].optBoolean("silent")) return "";
-        if (cloudStt() && !apiKey().isEmpty()) {
+        if (cloudStt() && !(apiKey().isEmpty() && geminiKey().isEmpty())) {
             try {
                 byte[] wav = Speech.wavBytes(clean);
                 if (borderline) {
-                    String verdict = llm().clarity(wav);
-                    if (!"CLEAR".equals(verdict)) {
+                    String verdict = llm().clarity(wav, Gate.USER);
+                    if (verdict != null && !"CLEAR".equals(verdict)) {
                         log("stt", "skipped an unclear piece (" + verdict.toLowerCase(java.util.Locale.US) + " speech)", "info");
                         return "";
                     }
@@ -709,14 +787,14 @@ final class Brain {
                 // of them ("Kunal", "Mahesh P Armstrong" - seen in real use), so the call-list names are only used
                 // for a second pass when the words already contain a call request, to get the name spelled right.
                 // (A "commands like call ..." hint was also tested and dropped: it invented "call" in Hindi/Marathi.)
-                Llm.Result r = llm().transcribe(wav, lang, prior, "");
+                Llm.Result r = llm().transcribe(wav, lang, "", Gate.USER);
                 String names = "chat".equals(c.mode) ? callListHint() : "";
                 // Second pass with the names only if the plain words already hold a call word or a listed name
                 // ("Gauri Ashwin" -> "Call Ashwin"), and kept only if it still has a call word and the SAME person:
                 // a pass that turns "Ashwin" into "Kunal" is rejected.
                 String heardName = names.isEmpty() || !r.ok ? null : listedNameIn(r.text);
                 if (r.ok && !names.isEmpty() && (CALL_WORDS.matcher(r.text).find() || heardName != null)) {
-                    Llm.Result named = llm().transcribe(wav, lang, prior, names);
+                    Llm.Result named = llm().transcribe(wav, lang, names, Gate.USER);
                     boolean samePerson = heardName == null || heardName.equals(listedNameIn(named.text));
                     if (named.ok && CALL_WORDS.matcher(named.text).find() && samePerson) {
                         if (!named.text.equals(r.text)) log("stt", "call heard as '" + r.text + "' -> with your call list: '" + named.text + "'", "info");
@@ -725,10 +803,13 @@ final class Brain {
                 }
                 if (r.ok) {
                     String t = r.text;
-                    if (Text.isPromptEcho(t) || Text.isStockInvention(t, borderline) || t.equalsIgnoreCase(c.lastPiece)) {
-                        log("stt", "dropped a suspicious piece: '" + t + "'", "info");
+                    if (t.isEmpty()) return "";                       // no words in it
+                    LoopGuard g = LoopGuard.check(t, -1, raw.length / 32000.0);
+                    if (g.state == LoopGuard.BAD || Text.isStockInvention(t, borderline) || t.equalsIgnoreCase(c.lastPiece)) {
+                        log("stt", "dropped a suspicious piece (" + g.why + "): " + forLog(c.mode, t), "info");
                         return "";
                     }
+                    t = g.text;
                     c.lastPiece = t;
                     return t;
                 }
@@ -747,14 +828,7 @@ final class Brain {
         catch (Exception e) { c.segError = e.getMessage(); return ""; }
     }
 
-    // the transcript of a recording in progress is also kept on disk, so a crash can't lose a meeting
-    private File liveFile() { return new File(dataDir, "meeting_live.txt"); }
-    private void clearLiveFile() { liveFile().delete(); }
-    private void appendLiveFile(String t) {
-        try (java.io.FileWriter w = new java.io.FileWriter(liveFile(), true)) { w.write(t + " "); } catch (Exception ignored) { }
-    }
-
-    private synchronized void setLiveHeard(String text) {
+    synchronized void setLiveHeard(String text) {
         try {
             JSONObject p = new JSONObject(pipeline.toString()).put("heard", text);
             pipeline = p;
@@ -762,7 +836,47 @@ final class Brain {
         } catch (Exception ignored) { }
     }
 
-    /** Runs on sttQueue after every piece of this recording has been transcribed. */
+    /** How far the transcript of the meeting is that just ended, and why it is not moving ("" = it is). */
+    synchronized void setProgress(int percent, String waiting) {
+        if (!pipeline.optString("stage").matches("transcribing|thinking")) return;                // it shows something else by now
+        try {
+            pipeline = new JSONObject(pipeline.toString()).put("percent", percent).put("waiting", waiting);
+            emit(obj("t", "pipeline", "pipeline", pipeline));
+        } catch (Exception ignored) { }
+    }
+
+    /** What the microphone card describes: a minute of the last meeting as long as its recording exists, otherwise the last question.
+     *  A meeting can only be heard on the phone itself, never on other devices in the Wi-Fi. */
+    byte[] lastSound(boolean onThisPhone) throws Exception {
+        JSONObject rep = mic.optJSONObject("last");
+        String id = rep == null ? "" : rep.optString("recording");
+        if (!id.isEmpty()) {
+            Meeting m = onThisPhone && recorder.meetings.hasAudio(id) ? recorder.meetings.find(id) : null;
+            return m == null ? null : Speech.wavBytes(m.sample());
+        }
+        File f = new File(dataDir, "last_utterance.wav");
+        if (!f.exists()) return null;
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) { return HttpServer.readAll(in); }
+    }
+
+    void micReport(JSONObject rep) {
+        try { mic.put("last", rep); } catch (Exception ignored) { }
+        emit(obj("t", "mic", "mic", mic));
+    }
+
+    /** The line in the phone's notification bar. */
+    void serviceStatus() {
+        String t = "";
+        for (Meeting m : recorder.meetings.open()) {
+            if (m.test || m.finished) continue;
+            t = m.recording ? m.link == null ? "Meeting: waiting for the keychain to come back" : "Recording a meeting"
+                : !m.waiting.isEmpty() ? "Meeting saved. Notes are waiting: " + m.waiting
+                : m.allDone() ? "Writing the meeting notes" : "Transcribing the meeting: " + m.percent() + "%";
+        }
+        BrainService.status(ctx, t);
+    }
+
+    /** AI Chat, commands for Claude, mic tests. Runs on sttQueue after every piece of this recording has been transcribed. */
     private void finishUtterance(KeychainServer.Conn c, byte[] pcm, String mode, int j) {
         bump("utterances", 1);
         JSONObject[] stOut = new JSONObject[1];
@@ -772,7 +886,7 @@ final class Brain {
         synchronized (c.live) { text = c.live.toString().trim(); }
         double seconds = c.audioMs / 1000.0;
         JSONObject rep = Speech.report(pcm);
-        if (pcm.length > 0 && real(c)) {
+        if (pcm.length > 0 && real(c) && !forClaude(mode)) {
             speech.lastStats = st;
             try {
                 long wall = c.recEndedAt - c.recStartedAt - c.pausedMs;
@@ -795,17 +909,18 @@ final class Brain {
         // Chat is push-to-talk: the user meant to speak. If no piece got through (a short message has no pause
         // to measure the background from), try the whole recording once when anything was clearly above the
         // mic's own hiss; the clarity check still rejects plain noise.
-        byte[] filtered = text.isEmpty() && "chat".equals(mode) && pcm.length > 0 ? new Speech.HighPass(120).process(pcm, 0, pcm.length) : null;
+        byte[] filtered = text.isEmpty() && !"note".equals(mode) && pcm.length > 0 ? new Speech.HighPass(120).process(pcm, 0, pcm.length) : null;
         if (filtered != null && Speech.secondsAbove(filtered, 22) >= 0.25) {
-            String t = transcribePiece(filtered, lang(), "", c, true);
+            String t = transcribePiece(filtered, lang(), c, true);
             if (!t.isEmpty()) {
-                log("stt", "short chat message heard on a second try: '" + t + "'", "info");
+                log("stt", "short message heard on a second try: " + forLog(mode, t), "info");
                 text = t;
                 synchronized (c.live) { c.live.setLength(0); c.live.append(t); }
             }
+            if (!isCurrent(j)) return;                       // given up in the meantime
         }
-        JSONObject mt = micTest;
-        if (mt != null) {                                    // guided mic test: score it, don't make notes / chat
+        JSONObject mt = c.recStartedAt > 0 && c.recStartedAt < micTestAt ? null : micTest;
+        if (mt != null) {                                    // guided mic test: score it, don't answer it
             micTest = null;
             double acc = Text.wordAccuracy(mt.optString("text"), text);
             int pct = (int) Math.round(acc * 100);
@@ -815,11 +930,11 @@ final class Brain {
             log("mic", "mic test (" + mt.optString("label") + "): " + pct + "% of words right, " + rep.optString("verdict"), "info");
             String line = "Mic test: " + pct + "% of words right. Voice " + Math.round(rep.optDouble("snr_db")) + " dB above the noise ("
                 + rep.optString("verdict") + ").";
-            if (c.socket != null) {                         // a real keychain recording (not a replayed file)
+            if (real(c)) {                                  // a real keychain recording (not a replayed file)
                 deviceSend("LANG:en");
                 deviceSend(("chat".equals(mode) ? "REPLY:CHAT:" : "REPLY:NOTE:") + Text.oledSafe(line));
             }
-            if (real(c)) { setStage("reply", null, null, line, ""); clearLiveFile(); }
+            if (real(c)) setStage("reply", null, null, line, "");
             return;
         }
         log("stt", String.format(java.util.Locale.US, "%d pieces, %.0f s recorded -> %d characters", c.segCount, seconds, text.length()), "info");
@@ -828,13 +943,17 @@ final class Brain {
                 : c.segError != null ? c.segError
                 : c.totalSpeechMs < 300 ? "I only heard background noise. Speak closer to the mic."
                 : "I couldn't make out the words. Speak closer to the mic.";
-            fail(why, j, c.segError != null && c.segError.contains("internet") ? "Needs internet"
-                : seconds < Speech.MIN_SECONDS ? "Too short" : "Couldn't hear - speak closer");
-            clearLiveFile();
+            String brief = c.segError != null && c.segError.contains("internet") ? "Needs internet"
+                : seconds < Speech.MIN_SECONDS ? "Too short" : "Couldn't hear - speak closer";
+            if (forClaude(mode)) { log("pipeline", why, "warn"); c.sendText("ERR:" + brief); }
+            else fail(why, j, brief);
             return;
         }
+        if (!real(c)) return;                                // a replayed file: the log shows what was heard
         final String transcript = text;
-        if ("chat".equals(mode)) {
+        if (forClaude(mode)) {                               // they come back sealed, as the laptop got them: "send this?"
+            if (!claude.said(c, mode.substring(7), text)) c.sendText("ERR:Laptop not connected");
+        } else if ("chat".equals(mode)) {
             deviceSend("HEARD:" + Text.oledSafe(Text.hasDevanagari(text) ? Text.romanize(text) : text, 200));
             worker.submit(() -> answer(transcript, "chat", "keychain", j, true, false));
         } else {
@@ -842,59 +961,23 @@ final class Brain {
         }
     }
 
-    /** Turn a transcript into saved meeting notes. j = -1 when it didn't come from the keychain. */
-    Llm.Result meetingNotes(String transcript, int durationS, String source, int j, boolean toDevice) {
-        setStage("thinking", "note", transcript, null, null);
+    /** Notes from text (typed or pasted in the app, or a very short recording). j = -1 when it didn't come from the keychain. */
+    Llm.Result meetingNotes(String text, int durationS, String source, int j, boolean toDevice) {
+        stage(!toDevice, "thinking", "note", text, null, null);
         if (toDevice) deviceSend("STAGE:notes");
-        String lang = lang();
-        Llm.Result res;
-        try {
-            String input = transcript;
-            if (input.length() > 24000) {                       // very long meeting: condense in parts first
-                StringBuilder parts = new StringBuilder();
-                for (int i = 0; i < input.length(); i += 12000) {
-                    Llm.Result part = llm().condense(input.substring(i, Math.min(input.length(), i + 12000)));
-                    parts.append(part.ok ? part.text : input.substring(i, Math.min(input.length(), i + 3000))).append("\n");
-                }
-                input = parts.toString();
-            }
-            res = llm().meetingNotes(input, lang);
-        } catch (Exception e) {
-            res = new Llm.Result("", false, "AI request failed: " + e.getMessage(), 0);
-        }
+        Llm.Result res = llm().meetingNotes(text, lang(), durationS, -1);
         synchronized (metrics) { try { metrics.put("llm_ms", res.latencyMs); } catch (Exception ignored) { } }
-
-        JSONObject note = new JSONObject();
         try {
-            JSONObject parsed = null;
-            if (res.ok) {
-                int a = res.text.indexOf('{'), b = res.text.lastIndexOf('}');
-                if (a >= 0 && b > a) { try { parsed = new JSONObject(res.text.substring(a, b + 1)); } catch (Exception ignored) { } }
-            }
-            String first = transcript.length() > 60 ? transcript.substring(0, 60) + "…" : transcript;
-            note.put("title", parsed != null ? parsed.optString("title", first) : first)
-                .put("summary", parsed != null ? parsed.optString("summary") : (res.ok ? res.text : "Notes could not be written (" + res.error + "). The transcript is saved below."))
-                .put("key_points", parsed != null && parsed.optJSONArray("key_points") != null ? parsed.optJSONArray("key_points") : new JSONArray())
-                .put("decisions", parsed != null && parsed.optJSONArray("decisions") != null ? parsed.optJSONArray("decisions") : new JSONArray())
-                .put("action_items", parsed != null && parsed.optJSONArray("action_items") != null ? parsed.optJSONArray("action_items") : new JSONArray())
-                .put("lang", parsed != null ? parsed.optString("language", "en") : "en")
-                .put("transcript", transcript).put("duration_s", durationS).put("source", source);
-            String oled = parsed != null ? parsed.optString("oled") : "";
-            if (oled.isEmpty()) { String sm = note.optString("summary"); oled = Text.hasDevanagari(sm) ? Text.romanize(sm) : sm; }
-
-            store.addMeeting(note);                              // always saved, even if the AI call failed
-            clearLiveFile();
-            lastNote = note.put("saved", true);
-            log("notes", "meeting notes saved: '" + note.optString("title") + "' (" + durationS + " s, "
-                + transcript.length() + " chars, AI " + res.latencyMs + " ms)", res.ok ? "info" : "warn");
-            emit(obj("t", "notes_updated"));
-            emit(obj("t", "last_note", "note", lastNote));
-            setStage("reply", null, null, note.optString("title") + "\n\n" + note.optString("summary"), "");
+            JSONObject note = res.ok ? Notes.parse(res.text) : null;
+            if (note == null) note = obj("title", text.length() > 60 ? text.substring(0, 60) + "…" : text, "key_points", new JSONArray(),
+                "summary", "Notes could not be written (" + res.error + "). The text is saved below.",
+                "decisions", new JSONArray(), "action_items", new JSONArray(), "language", "en", "oled", "");
+            String title = note.optString("title"), oled = Notes.forScreen(note.optString("summary"), note.optString("oled"));
+            meetingSaved(note.put("lang", note.optString("language", "en")).put("transcript", text).put("duration_s", durationS).put("source", source));
+            stage(!toDevice, "reply", null, null, title + "\n\n" + note.optString("summary"), "");
             if (toDevice && isCurrent(j)) {
-                String rl = note.optString("lang", "en");
-                deviceSend("LANG:" + rl);
-                deviceSend("REPLY:NOTE:" + Text.oledSafe(note.optString("title").toUpperCase(java.util.Locale.US).replaceAll("[^\\x20-\\x7e]", "").trim()
-                    + "\n" + oled));
+                deviceSend("LANG:" + note.optString("lang", "en"));
+                deviceSend("REPLY:NOTE:" + Text.oledSafe((Text.hasDevanagari(title) ? Text.romanize(title) : title).toUpperCase(java.util.Locale.US) + "\n" + oled));
                 deviceSend("SAVED");
             }
             return new Llm.Result(note.optString("summary"), true, "", res.latencyMs);
@@ -904,17 +987,26 @@ final class Brain {
         }
     }
 
+    void meetingSaved(JSONObject note) throws Exception {
+        store.addMeeting(note);
+        lastNote = note.put("saved", true);
+        log("notes", "meeting notes saved: '" + note.optString("title") + "' (" + note.optInt("duration_s") + " s, "
+            + note.optString("transcript").length() + " characters)", "info");
+        emit(obj("t", "notes_updated"));
+        emit(obj("t", "last_note", "note", lastNote));
+    }
+
     /** Ask the AI in note or chat mode; j = -1 for questions typed in the app. */
     Llm.Result answer(String question, String mode, String source, int j, boolean toDevice, boolean push) {
         if (!"chat".equals(mode)) return meetingNotes(question, 0, source, j, toDevice);
         String lang = lang();
-        setStage("thinking", mode, question, null, null);
+        stage(!toDevice, "thinking", mode, question, null, null);
         if (toDevice) deviceSend("STAGE:thinking");
         Llm.Result res;
         try {
             if (mode.equals("chat")) {
                 List<JSONObject> history = llmHistory(store.chatContext());
-                store.chatAdd("user", question, source);
+                try { store.chatAdd("user", question, source); } catch (IllegalStateException e) { log("store", e.getMessage(), "warn"); }
                 emit(obj("t", "chat_updated"));
                 res = llm().chat(history, question, lang, callListPrompt());
             } else {
@@ -959,7 +1051,7 @@ final class Brain {
         } catch (Exception e) {
             log("store", "could not save: " + e.getMessage(), "warn");
         }
-        setStage("reply", null, null, res.text, "");
+        stage(!toDevice || !isCurrent(j), "reply", null, null, res.text, "");      // too late: a meeting may be running by now
         String oled = Text.oledSafe(roman.isEmpty() ? reply : roman);
         boolean shown = false;
         if (toDevice && isCurrent(j)) { deviceSend("LANG:" + replyLang); deviceSend("REPLY:" + mode.toUpperCase() + ":" + oled); shown = true; }
@@ -968,7 +1060,7 @@ final class Brain {
     }
 
     private void fail(String message, int j, String shortMsg) {
-        setStage("error", null, null, null, message);
+        stage(j == -1 || !isCurrent(j), "error", null, null, null, message);
         log("pipeline", message, "warn");
         if (j != -1 && isCurrent(j)) deviceSend("ERR:" + Text.oledSafe(shortMsg != null ? shortMsg : message, 90));
     }
@@ -1037,10 +1129,13 @@ final class Brain {
                 return null;
             }
             case "mic_test": {
-                if (msg.optBoolean("cancel")) { micTest = null; emit(obj("t", "mic_test", "armed", false)); return null; }
+                if (msg.optBoolean("cancel")) { endMicTest(""); return null; }
                 String sentence = msg.optString("text").trim();
                 if (sentence.isEmpty()) return obj("t", "error", "msg", "No test sentence");
-                micTest = obj("text", sentence, "label", msg.optString("label", ""), "at", System.currentTimeMillis());
+                final JSONObject test = obj("text", sentence, "label", msg.optString("label", ""), "at", System.currentTimeMillis());
+                micTestAt = System.currentTimeMillis();
+                micTest = test;
+                recorder.after(180, () -> { if (micTest == test) endMicTest("nobody read the sentence for 3 minutes"); });
                 log("mic", "mic test armed (" + msg.optString("label") + "): read the sentence on the keychain", "info");
                 emit(obj("t", "mic_test", "armed", true));
                 return obj("t", "toast", "msg", "Now hold D7 on the keychain and read the sentence");
@@ -1083,7 +1178,7 @@ final class Brain {
                 final String text = msg.optString("text").trim();
                 final String mode = "chat".equals(msg.optString("mode")) ? "chat" : "note";
                 if (!text.isEmpty()) {
-                    final boolean toDev = device != null;
+                    final boolean toDev = device != null && !recorder.onTab();      // never into the middle of a meeting
                     final int j = toDev ? job.incrementAndGet() : -1;
                     log("app", "test question (" + mode + "): '" + text + "'", "info");
                     worker.submit(() -> answer(text.substring(0, Math.min(300, text.length())), mode, "app", j, toDev, false));
@@ -1214,7 +1309,7 @@ final class Brain {
         if (isCurrent(j)) deviceSend(sb.toString());
         try { store.chatAdd("assistant", "Call " + m.get(0).name + "? (confirm on the keychain)", "phone", act); } catch (Exception ignored) { }
         emit(obj("t", "chat_updated"));
-        setStage("reply", null, null, "Call " + m.get(0).name + "? Confirm on the keychain.", "");
+        stage(!isCurrent(j), "reply", null, null, "Call " + m.get(0).name + "? Confirm on the keychain.", "");
         final List<Phone.Match> mine = m;
         timers.schedule(() -> { if (choice == mine) choice = null; }, 40, java.util.concurrent.TimeUnit.SECONDS);
         return null;
@@ -1560,8 +1655,8 @@ final class Brain {
             "stt_mode", cloudStt() ? "cloud" : "offline");
         JSONObject m;
         synchronized (metrics) { try { m = new JSONObject(metrics.toString()); } catch (Exception e) { m = new JSONObject(); } }
-        return obj("ai_name", aiName(), "mic_test", obj("armed", micTest != null, "last", lastMicTest == null ? JSONObject.NULL : lastMicTest),
+        return obj("stops", stops == null ? JSONObject.NULL : stops, "ai_name", aiName(), "mic_test", obj("armed", micTest != null, "last", lastMicTest == null ? JSONObject.NULL : lastMicTest),
             "phone", phoneSnapshot(), "music", musicSnapshot(), "server", server, "device", dev, "pipeline", pipeline, "last_note", lastNote == null ? JSONObject.NULL : lastNote,
-            "mic", mic, "metrics", m, "counts", obj("notes", store.notesRaw().length(), "chat", store.chatCount()));
+            "meetings", recorder.open(), "mic", mic, "metrics", m, "counts", obj("notes", store.noteCount(), "chat", store.chatCount()));
     }
 }

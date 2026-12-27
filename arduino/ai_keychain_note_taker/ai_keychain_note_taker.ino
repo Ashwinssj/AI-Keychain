@@ -22,11 +22,23 @@
 #include "config.h"
 #include "net.h"
 #include "perf.h"
+#include "power.h"
 #include "ui.h"
 
 Perf gPerf;
 
 static String serialLine;
+
+// BOOT also works while it is still starting (without Wi-Fi that takes 15 s): held for 2 s = switch off.
+static bool gBootHeld = true;                             // not let go since switching on: that is not a new press
+static void watchBoot() {
+  static uint32_t held = 0;                        // since the first look that saw it down
+  bool down = digitalRead(PIN_BTN_POWER) == LOW;
+  if (!down) gBootHeld = false;
+  if (!down || gBootHeld) held = 0;
+  else if (!held) held = millis();
+  else if (millis() - held >= POWER_OFF_HOLD_MS) Power::off("button", "Powering off");
+}
 
 void setup() {
   Serial.begin(115200);
@@ -37,7 +49,9 @@ void setup() {
   delay(300);
   Serial.printf("\n[AI Keychain] firmware %s\n", FW_VERSION);
 
+  Power::watchdogBegin();        // a hang anywhere from here on restarts the keychain within 15 s
   UI::begin();
+  pinMode(PIN_BTN_POWER, INPUT_PULLUP);
   UI::bootStep("Starting", 8);
 
   Net::begin();
@@ -47,26 +61,31 @@ void setup() {
   // Wait (bounded) for Wi-Fi and the phone server, animating the boot screen.
   uint32_t t0 = millis();
   while (!Net::wifiUp() && millis() - t0 < 15000) {
+    Power::feed();
+    watchBoot();
     UI::bootStep("Joining Wi-Fi", 30 + (millis() - t0) * 40 / 15000);
     delay(60);
   }
   t0 = millis();
   while (Net::wifiUp() && !Net::linkUp() && millis() - t0 < 4000) {
+    watchBoot();
     UI::bootStep("Finding phone", 72 + (millis() - t0) * 26 / 4000);
     delay(60);
   }
   UI::bootStep(Net::linkUp() ? "Connected!" : (Net::wifiUp() ? "Phone offline" : "No Wi-Fi"), 100);
-  delay(350);
+  for (uint32_t t = millis(); millis() - t < 350; delay(20)) watchBoot();
 
   Serial.printf("[boot] wifi %s ip %s server %s link %s\n", Net::wifiUp() ? "up" : "down", Net::ip().c_str(),
                 Net::serverHost().c_str(), Net::linkUp() ? "up" : "down");
   Serial.println("[boot] type HELP for console commands");
 
+  while (digitalRead(PIN_BTN_POWER) == LOW && !gBootHeld) { watchBoot(); delay(20); }    // a hold in progress: finish counting it
   UI::startEyes();
-  App::begin();
+  App::begin(gBootHeld);
 }
 
 void loop() {
+  Power::feed();
   uint32_t now = millis();
   uint32_t loopStart = micros();
 
@@ -81,7 +100,7 @@ void loop() {
   }
 
   App::loop(now);
-  UI::frame(now);
+  UI::frame(millis());   // not 'now': what App::loop() has just stamped would lie in the future, its age would wrap
   uint32_t us = micros() - loopStart;
   gPerf.loops++;
   gPerf.loopUsSum += us;

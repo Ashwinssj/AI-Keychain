@@ -28,6 +28,18 @@ final class HttpServer {
 
     HttpServer(Brain brain) { this.brain = brain; }
 
+    /** A page may run app.js and the one handler that is written in it, and talk to this server only: a text that got into it is never a program. */
+    private static String rules(byte[] page) {
+        String script = "script-src 'self'";
+        java.util.regex.Matcher m = java.util.regex.Pattern.compile(" onerror=\"([^\"]*)\"").matcher(new String(page, StandardCharsets.UTF_8));
+        try {
+            while (m.find()) script += " 'unsafe-hashes' 'sha256-" + android.util.Base64.encodeToString(java.security.MessageDigest.getInstance("SHA-256")
+                .digest(m.group(1).getBytes(StandardCharsets.UTF_8)), android.util.Base64.NO_WRAP) + "'";
+        } catch (java.security.GeneralSecurityException ignored) { }
+        return "Content-Security-Policy: default-src 'self'; " + script
+            + "; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'\r\n";
+    }
+
     void start() throws IOException {
         running = true;
         server = new ServerSocket();
@@ -56,6 +68,7 @@ final class HttpServer {
         final Map<String, String> headers = new HashMap<>();
         byte[] body = new byte[0];
         String remote;
+        boolean local;                             // from this phone itself (or through the USB cable)
 
         JSONObject json() {
             try { return new JSONObject(new String(body, StandardCharsets.UTF_8)); } catch (Exception e) { return new JSONObject(); }
@@ -66,6 +79,7 @@ final class HttpServer {
         int code = 200;
         String type = "application/json";
         byte[] body = new byte[0];
+        File file;                                 // sent instead of the body, without loading it into memory
         String extraHeaders = "";
         static Res json(int code, Object o) {
             Res r = new Res();
@@ -94,6 +108,7 @@ final class HttpServer {
             OutputStream out = s.getOutputStream();
             Req r = new Req();
             r.remote = s.getInetAddress().getHostAddress();
+            r.local = s.getInetAddress().isLoopbackAddress();
             String[] first = readLine(in).split(" ");
             if (first.length < 2) { s.close(); return; }
             r.method = first[0];
@@ -120,10 +135,13 @@ final class HttpServer {
             }
             String cache = r.path.startsWith("/api/") || r.path.equals("/") || r.path.equals("/sw.js") ? "no-store" : "no-cache";
             String head = "HTTP/1.1 " + res.code + " " + (res.code < 300 ? "OK" : res.code == 404 ? "Not Found" : "Error") + "\r\n"
-                + "Content-Type: " + res.type + "\r\nContent-Length: " + res.body.length + "\r\n"
-                + "Cache-Control: " + cache + "\r\n" + res.extraHeaders + "Connection: close\r\n\r\n";
+                + "Content-Type: " + res.type + "\r\nContent-Length: " + (res.file != null ? res.file.length() : res.body.length) + "\r\n"
+                + "Cache-Control: " + cache + "\r\n" + (res.type.startsWith("text/html") ? rules(res.body) : "") + res.extraHeaders + "Connection: close\r\n\r\n";
             out.write(head.getBytes(StandardCharsets.US_ASCII));
-            if (!r.method.equals("HEAD")) out.write(res.body);
+            if (res.file != null && !r.method.equals("HEAD")) {
+                byte[] buf = new byte[65536];
+                try (FileInputStream f = new FileInputStream(res.file)) { for (int n; (n = f.read(buf)) > 0; ) out.write(buf, 0, n); }
+            } else if (!r.method.equals("HEAD")) out.write(res.body);
             out.flush();
         } catch (Exception ignored) {
         } finally {
@@ -142,7 +160,7 @@ final class HttpServer {
             JSONObject hello = brain.snapshot().put("t", "hello").put("cid", c.id).put("events", brain.recentEvents(150));
             out.write(("data: " + hello + "\n\n").getBytes(StandardCharsets.UTF_8));
             out.flush();
-            while (running) {
+            while (running && !c.behind) {                                // behind: it connects again and gets the whole picture
                 String m = c.q.poll(12, TimeUnit.SECONDS);
                 out.write((m == null ? ": keep-alive\n\n" : "data: " + m + "\n\n").getBytes(StandardCharsets.UTF_8));
                 out.flush();
@@ -173,6 +191,10 @@ final class HttpServer {
             }
             case "/api/music": return Res.json(200, brain.musicSnapshot());
             case "/api/phone": return Res.json(200, brain.phoneSnapshot());
+            case "/api/claude":                          // what Claude answered on the laptop: only for the page in this app
+                if (!r.local || !(" " + r.headers.get("cookie") + ";").contains(" own=" + brain.pageSecret + ";"))
+                    return Res.json(403, Brain.obj("ok", false, "error", "Only in the app"));
+                return Res.bytes("application/json", brain.claude.page(r.query.equals("look")).getBytes(StandardCharsets.UTF_8));
             case "/api/music/art.jpg": {
                 byte[] a = brain.artJpeg();
                 if (a == null) return Res.json(404, Brain.obj("ok", false, "error", "no album art"));
@@ -222,18 +244,24 @@ final class HttpServer {
                 try (FileInputStream in = new FileInputStream(f)) { return Res.bytes("audio/wav", readAll(in)); }
             }
             case "/api/audio/last.wav": {
-                File f = new File(brain.dataDir, "last_utterance.wav");
-                if (!f.exists()) return Res.json(404, Brain.obj("ok", false, "error", "No recording yet"));
-                try (FileInputStream in = new FileInputStream(f)) { return Res.bytes("audio/wav", readAll(in)); }
+                byte[] wav = brain.lastSound(r.local);
+                return wav == null ? Res.json(404, Brain.obj("ok", false, "error", "No recording yet")) : Res.bytes("audio/wav", wav);
             }
             case "/api/notes":
-                return Res.json(200, Brain.obj("notes", brain.store.notesNewestFirst(), "last_note", brain.lastNote() == null ? JSONObject.NULL : brain.lastNote()));
+                return Res.json(200, Brain.obj("notes", notes(), "meetings", brain.recorder.open(),
+                    "last_note", brain.lastNote() == null ? JSONObject.NULL : brain.lastNote()));
+            case "/api/meetings": {
+                JSONArray a = new JSONArray();
+                for (Meeting x : brain.recorder.meetings.all()) a.put(brain.recorder.describe(x));
+                return Res.json(200, a);
+            }
             case "/api/notes/save-last": {
                 String why = brain.saveLastNote();
                 return Res.json(why == null ? 200 : 409, Brain.obj("ok", why == null, "message", why == null ? "Saved" : why));
             }
             case "/api/notes/clear":
                 brain.store.clearNotes();
+                brain.recorder.meetings.removeAllWithNotes();
                 brain.log("notes", "all notes cleared from the app", "info");
                 brain.emit(Brain.obj("t", "notes_updated"));
                 return Res.json(200, Brain.obj("ok", true));
@@ -257,7 +285,10 @@ final class HttpServer {
                 if (text.isEmpty()) return Res.json(400, Brain.obj("ok", false, "error", "Empty question"));
                 String mode = "chat".equals(b.optString("mode")) ? "chat" : "note";
                 boolean push = b.optBoolean("push") && brain.device != null;
-                Llm.Result res = brain.answer(text.substring(0, Math.min(600, text.length())), mode, "app", -1, false, push);
+                int most = mode.equals("note") ? Recorder.LONG_TRANSCRIPT : 600;
+                if (text.length() > most && mode.equals("note")) return Res.json(400, Brain.obj("ok", false, "error",
+                    "This text is too long (" + text.length() + " characters). Please paste it in parts of up to " + most + " characters."));
+                Llm.Result res = brain.answer(text.substring(0, Math.min(most, text.length())), mode, "app", -1, false, push);
                 return Res.json(200, Brain.obj("ok", res.ok, "reply", res.text, "error", res.error, "latency_ms", res.latencyMs,
                     "last_note", brain.lastNote() == null ? JSONObject.NULL : brain.lastNote()));
             }
@@ -287,7 +318,14 @@ final class HttpServer {
                     boolean any = false;
                     if (!b.optString("api_key").trim().isEmpty()) { e.putString("api_key", b.optString("api_key").trim()); any = true; }
                     if (!b.optString("model").trim().isEmpty()) { e.putString("model", b.optString("model").trim()); any = true; }
-                    if (!b.optString("gemini_key").trim().isEmpty()) { e.putString("gemini_key", b.optString("gemini_key").trim()); any = true; }
+                    String google = b.optString("gemini_key").trim(), before = brain.geminiKey();
+                    if (!google.isEmpty()) {
+                        String wrong = Llm.checkGeminiKey(google);
+                        if (wrong != null) return Res.json(400, Brain.obj("ok", false, "error", wrong));
+                        e.putString("gemini_key", google);
+                        any = true;
+                    }
+                    if (b.optBoolean("gemini_off")) { e.remove("gemini_key"); any = true; }
                     String lang = b.optString("language");
                     if (java.util.Arrays.asList("auto", "en", "hi", "mr").contains(lang)) { e.putString("lang", lang); any = true; }
                     if (b.optString("stt").equals("cloud") || b.optString("stt").equals("offline")) { e.putString("stt", b.optString("stt")); any = true; }
@@ -295,8 +333,12 @@ final class HttpServer {
                         if (brain.setAiName(b.optString("ai_name")) == null) return Res.json(400, Brain.obj("ok", false, "error", "Use letters or numbers for the name"));
                         any = true;
                     }
+                    if (b.optBoolean("stops_done")) { PhoneStops.done(e); brain.stops = null; any = true; }
+                    if (b.optBoolean("stops_locked")) { PhoneStops.locked(e); brain.stops = null; any = true; }
                     if (!any) return Res.json(400, Brain.obj("ok", false, "error", "Nothing to update"));
                     e.commit();
+                    if (!google.isEmpty() && !google.equals(before)) Llm.geminiNewKey();
+                    brain.recorder.googleRetry();                       // waiting recordings may work now
                     if (!lang.isEmpty()) brain.deviceSend("LANG:" + brain.langTag());
                     brain.log("settings", "updated: language " + brain.lang() 
                         + ", speech " + (brain.cloudStt() ? "cloud" : "offline"), "info");
@@ -308,17 +350,48 @@ final class HttpServer {
                     "stt", brain.cloudStt() ? "cloud" : "offline", "stt_model", brain.sttModel(),
                     "gemini_key_set", !brain.geminiKey().isEmpty(),
                     "gemini_key", brain.geminiKey().length() > 12 ? brain.geminiKey().substring(0, 6) + "…" + brain.geminiKey().substring(brain.geminiKey().length() - 4) : "",
-                    "speech_engine", brain.speechEngine()));
+                    "speech_engine", brain.speechEngine(), "gemini_problem", brain.geminiKey().isEmpty() ? "" : Llm.geminiProblem()));
             }
             default:
                 break;
         }
         if (m.equals("DELETE") && p.startsWith("/api/notes/")) {
-            boolean ok = brain.store.deleteNote(p.substring("/api/notes/".length()));
+            JSONObject gone = brain.store.deleteNote(p.substring("/api/notes/".length()));
+            if (gone != null) brain.recorder.meetings.remove(gone.optString("recording"));       // the recording goes with it
             brain.emit(Brain.obj("t", "notes_updated"));
-            return Res.json(ok ? 200 : 404, Brain.obj("ok", ok));
+            return Res.json(gone != null ? 200 : 404, Brain.obj("ok", gone != null));
+        }
+        if (p.startsWith("/api/meetings/")) {
+            String[] part = p.substring("/api/meetings/".length()).split("/");
+            Meeting x = brain.recorder.meetings.find(part[0]);
+            if (x == null) return Res.json(404, Brain.obj("ok", false, "error", "The recording is no longer on this phone"));
+            if (part.length == 1 && get) return Res.json(200, brain.recorder.details(x));
+            if (part.length == 1 && m.equals("DELETE")) return Res.json(200, Brain.obj("ok", brain.recorder.meetings.remove(part[0])));
+            if (part.length == 2 && part[1].equals("again") && post) {
+                String lang = r.json().optString("lang", brain.lang());
+                String why = brain.recorder.meetings.again(part[0], java.util.Arrays.asList("auto", "en", "hi", "mr").contains(lang) ? lang : "auto");
+                return Res.json(why == null ? 200 : 409, Brain.obj("ok", why == null, "error", why == null ? "" : why));
+            }
+            if (part.length == 2 && part[1].equals("audio.wav") && get) {
+                // for measuring over the USB cable only: other devices on the Wi-Fi never get the recording itself
+                if (!r.local) return Res.json(403, Brain.obj("ok", false, "error", "Only on this phone"));
+                Res res = Res.bytes("audio/wav", new byte[0]);
+                res.file = x.wav;
+                return res;
+            }
         }
         return Res.json(404, Brain.obj("ok", false, "error", "not found"));
+    }
+
+    /** The notes with what can still be done with them. Notes that older versions saved as raw code are made readable. */
+    private JSONArray notes() throws Exception {
+        JSONArray a = brain.store.notesNewestFirst();
+        for (int i = 0; i < a.length(); i++) {
+            JSONObject n = a.getJSONObject(i);
+            if (brain.recorder.meetings.hasAudio(n.optString("recording"))) n.put("has_recording", true);
+            Notes.repair(n);
+        }
+        return a;
     }
 
     private JSONObject diag() throws Exception {

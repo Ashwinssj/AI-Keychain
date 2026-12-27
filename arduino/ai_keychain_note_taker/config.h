@@ -5,7 +5,11 @@
 #pragma once
 #include <Arduino.h>
 
-#define FW_VERSION "2.9.0"
+#ifdef ARDUINO_ARCH_ESP32
+#define FW_VERSION "2.11.0"       // Arduino build
+#else
+#define FW_VERSION "3.1.0"        // ESP-IDF build (firmware_idf/)
+#endif
 
 // ---- Wi-Fi + phone server ---------------------------------------------------
 // The keychain remembers up to 5 Wi-Fi networks and joins the strongest one in

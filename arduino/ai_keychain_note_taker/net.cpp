@@ -459,7 +459,7 @@ void netTask(void*) {
       if (gLink && gInfoDirty) { gInfoDirty = false; sendInfo(); }
       // On a fallback network: once a minute, look for the chosen one in the background and
       // switch to it when it is back. Never while recording or waiting for an answer.
-      bool busy = !strcmp(gStatus.screen, "REC") || !strcmp(gStatus.screen, "CHAT_REC") || !strcmp(gStatus.screen, "THINKING");
+      bool busy = !strcmp(gStatus.screen, "REC") || strstr(gStatus.screen, "_REC") || !strcmp(gStatus.screen, "THINKING");
       if (gPrefer.length() && WiFi.SSID() != gPrefer && !busy) {
         if (!gPreferScanning && now - gLastPreferCheck > 60000) {
           gLastPreferCheck = now;

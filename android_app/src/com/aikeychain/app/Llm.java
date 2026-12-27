@@ -52,17 +52,43 @@ final class Llm {
       + "at most 3 short sentences (under ~300 characters): say who or which app and the gist. If nothing matches, "
       + "say so. Never invent anything that is not in the list.";
 
+    static final int NO_NETWORK = -1, TIMEOUT = -2, EMPTY = -3, NO_KEY = -4;
+
     static final class Result {
         final String text, error;
         final boolean ok;
         final int latencyMs;
+        int code;                      // why it failed: an HTTP status or one of the constants above
+        boolean cut;                   // the answer ran into the length limit
+        long retryAfterMs;             // the service said when to come back
+        boolean dayLimit;              // the free allowance of the day is used up
+        boolean refused;               // the key or the account doesn't work: no request will
         Result(String text, boolean ok, String error, int latencyMs) {
             this.text = text; this.ok = ok; this.error = error; this.latencyMs = latencyMs;
         }
+        /** Nothing wrong with the request itself: the same one can work later (internet back, service free, key fixed). */
+        boolean later() {
+            return !ok && (code == NO_NETWORK || code == TIMEOUT || code == NO_KEY || code == 401 || code == 403 || code == 408
+                || code == 429 || code >= 500);
+        }
     }
 
+    /** How to send one request. */
+    private static final class Opt {
+        int maxTokens = 400, timeoutMs = 45000, who = Gate.USER, tries = 2;
+        double temperature = 0.4, repeatPenalty = 0;
+        String model;
+        boolean emptyOk;               // an empty answer is an answer (speech-to-text of a silent stretch)
+        Opt(String model, int maxTokens, double temperature, int timeoutMs) {
+            this.model = model; this.maxTokens = maxTokens; this.temperature = temperature; this.timeoutMs = timeoutMs;
+        }
+    }
+
+    /** NVIDIA allows about 40 requests a minute per key (measured: more than that gets "429 Too Many Requests"), Google's free plan 30. */
+    static final Gate NVIDIA = new Gate(38), GEMINI = new Gate(24);
+
     private final String apiKey, model, sttModel;
-    String geminiKey = "", geminiModel = "gemini-flash-latest";
+    String geminiKey = "";
     String aiName = "Mimo";
 
     Llm(String apiKey, String model, String sttModel) {
@@ -176,240 +202,514 @@ final class Llm {
         return complete(new JSONArray().put(msg("user", "Reply with the single word: ready")), 8, 0.0, 20000, model);
     }
 
-    /** Speech-to-text of a WAV recording from the keychain mic (NVIDIA omni model). */
-    Result transcribe(byte[] wav, String lang) throws Exception { return transcribe(wav, lang, "", ""); }
-
-    Result transcribe(byte[] wav, String lang, String prior) throws Exception { return transcribe(wav, lang, prior, ""); }
-
     /** hints: names the speaker may say (the call list), so they come out spelled right. */
     static String namesHint(String hints) {
         if (hints == null || hints.trim().isEmpty()) return "";
-        String h = hints.trim();
-        int bar = h.indexOf('|');                  // "context|names"
-        String context = bar >= 0 ? h.substring(0, bar).trim() : "", names = bar >= 0 ? h.substring(bar + 1).trim() : h;
-        String out = context.isEmpty() ? "" : " " + context;
-        if (!names.isEmpty()) out += " Names the speaker may say: " + names
+        return " Names the speaker may say: " + hints.trim()
             + ". When you hear one of them, spell it exactly like that; never write a name that wasn't spoken.";
+    }
+
+    /**
+     * No example sentences in here: on unclear audio the model wrote them into the transcript ("तुम्ही कसे आहात?").
+     * Earlier text of the same recording is not given either: the model repeated it instead of listening, and one
+     * wrong line then came back in every line after it.
+     */
+    private static String sttPrompt(String lang) {
+        String ins;
+        switch (lang) {
+            case "hi":
+                ins = "You are a Hindi speech-to-text engine. You always write Hindi in Devanagari script, never in Latin letters. "
+                    + "English words may stay in English.";
+                break;
+            case "mr":
+                ins = "You are a Marathi (मराठी) speech-to-text engine. The audio is Marathi, not Hindi. You always "
+                    + "write Marathi in Devanagari script, never in Latin letters. English words may stay in English.";
+                break;
+            case "en":
+                ins = "You are an English speech-to-text engine. The speaker has an Indian accent.";
+                break;
+            default:
+                ins = "You are a speech-to-text engine for English, Hindi and Marathi (the speaker may mix them). "
+                    + "Write Hindi and Marathi in Devanagari script and English in Latin letters.";
+        }
+        return ins + " Output only the exact transcript, with no quotes or explanation. If there is no clear speech, output nothing.";
+    }
+
+    /** Short pieces: AI Chat and live captions. An empty text with ok = true means "no words in there". */
+    Result transcribe(byte[] wav, String lang) { return transcribe(wav, lang, "", Gate.USER); }
+
+    Result transcribe(byte[] wav, String lang, String hints, int who) {
+        // Google's free requests are too few for live captions, and nobody waits for it when it is busy
+        if (who != Gate.CAPTION && geminiReady() && GEMINI.soon(who, 1500)) {
+            double talk = Speech.talkSeconds(java.util.Arrays.copyOfRange(wav, 44, wav.length));
+            for (int i = 0; i < 2; i++) {
+                Result g = gemini(wav, lang, hints, who, null);
+                if (g.ok) {
+                    g = tidy(g);
+                    if (!g.text.isEmpty() || talk >= 0 && talk < 0.6) return g;       // somebody spoke, but it says nothing: ask again
+                } else if (g.code != EMPTY) {
+                    android.util.Log.i("AIKC", "[stt] " + g.error + " - using the NVIDIA speech model instead");
+                    break;
+                }
+            }
+        }
+        return listen(wav, lang, hints, who, 0, 1.1, who == Gate.CAPTION ? 1 : 2);
+    }
+
+    /**
+     * One request to the NVIDIA speech model.
+     * @param repeatPenalty 0 = off. 1.1 breaks the loops this model falls into ("काही काही काही ...", seen in real
+     *        meetings and reproduced in the lab), and brings back the words after the loop.
+     */
+    Result listen(byte[] wav, String lang, String hints, int who, double temperature, double repeatPenalty, int tries) {
+        double seconds = Math.max(1, (wav.length - 44) / 32000.0);
+        try {
+            JSONArray msgs = new JSONArray().put(msg("system", sttPrompt(lang) + namesHint(hints)))
+                .put(new JSONObject().put("role", "user").put("content", audio(wav, "Transcribe this audio.")));
+            // normal speech needs 3-6 tokens per second (measured). A loop is cut off soon instead of running on for a minute.
+            Opt o = new Opt(sttModel, (int) (60 + 14 * seconds), temperature, 60000);
+            o.who = who;
+            o.tries = tries;
+            o.emptyOk = true;
+            o.repeatPenalty = repeatPenalty;
+            Result r = complete(msgs, o);
+            return r.ok ? tidy(r) : r;
+        } catch (Exception e) {
+            return fail(System.currentTimeMillis(), "Speech recognition failed: " + e.getMessage(), EMPTY);
+        }
+    }
+
+    private static JSONArray audio(byte[] wav, String text) throws Exception {
+        return new JSONArray()
+            .put(new JSONObject().put("type", "input_audio").put("input_audio",
+                new JSONObject().put("data", android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP)).put("format", "wav")))
+            .put(new JSONObject().put("type", "text").put("text", text));
+    }
+
+    private static final java.util.regex.Pattern WRAPPED = java.util.regex.Pattern.compile("(?is)^\\{\\s*\"(?:transcript|transcription|text)\"\\s*:\\s*\"(.*?)\"?\\s*\\}?$");
+
+    /** Labels, quotes and "(no speech)" remarks around a transcript. */
+    static Result tidy(Result r) {
+        String t = r.text.trim().replaceAll("^(?i)(transcript(ion)?\\s*:)\\s*", "").replaceAll("^[\"“”']+|[\"“”']+$", "").trim();
+        java.util.regex.Matcher wrapped = WRAPPED.matcher(t);
+        if (wrapped.matches()) t = wrapped.group(1).replace("\\n", "\n").replace("\\\"", "\"").trim();
+        if (t.matches("(?i)^[\\[(<]?\\s*(null|none|n/?a|(there is )?no (clear |audible )?(speech|audio)( detected)?|silence|inaudible|unintelligible|empty|blank)[\\s\\p{Punct}।]*$")) t = "";
+        if (t.matches("(?i)(null[\\s.,]*)+")) t = "";                              // the model's way of saying "nothing". Not in "the address is null"
+        Result out = new Result(t, true, "", r.latencyMs);
+        out.cut = r.cut;
         return out;
     }
 
-    /** Speech-to-text with Google Gemini (optional key); used first when a key is set. */
-    Result geminiTranscribe(byte[] wav, String lang, String prior) { return geminiTranscribe(wav, lang, prior, ""); }
+    // ------------------------------------------------------------------ Google speech-to-text (optional key)
+    /** Google's speech-to-text models, best first: made for this job, with Hindi, Marathi and Indian English. */
+    static final String[] GEMINI_STT = {"gemini-transcribe-1", "gemini-3.5-transcribe"};
+    static final String GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/models/";
+    private static volatile int geminiModel;                 // index into GEMINI_STT; moves on if one is switched off
+    private static volatile long geminiModelSince;
+    String geminiUrl = GEMINI_URL;                           // tests point this at a stand-in server
+    private boolean probe;                                   // only trying out a new key
 
-    Result geminiTranscribe(byte[] wav, String lang, String prior, String hints) {
+    /** A few words with the time they were said (seconds from the start of the clip, -1 = not given). */
+    static final class Word {
+        final double at;
+        final String text;
+        Word(double at, String text) { this.at = at; this.text = text; }
+    }
+
+    static String geminiName() { return GEMINI_STT[geminiModel]; }
+    boolean hasNvidia() { return !apiKey.isEmpty(); }
+
+    // Its key, its free allowance or the service itself can be out of order. Then NVIDIA does the work for a while,
+    // for the chat as well as for meetings.
+    private static volatile long restUntil;
+    private static volatile String restWhy = "";
+    private static int trouble;                              // useless answers in a row, and since when
+    private static long troubleSince;
+
+    boolean geminiReady() { return !geminiKey.isEmpty() && System.currentTimeMillis() >= restUntil; }
+    /** Why Google isn't used although there is a key ("" = no problem). */
+    static String geminiProblem() { return System.currentTimeMillis() < restUntil ? restWhy : ""; }
+    static synchronized void geminiRetry() { restUntil = 0; restWhy = ""; trouble = 0; }
+    private static void rest(String why, long ms) { restWhy = why; restUntil = System.currentTimeMillis() + ms; trouble = 0; }
+
+    private static synchronized void judge(Result r) {
+        if (r.ok || r.code == NO_NETWORK) { if (r.ok && !r.text.isEmpty()) trouble = 0; return; }
+        if (r.dayLimit) { rest(r.error, Math.max(60_000, Math.min(r.retryAfterMs, 3_600_000))); return; }
+        if (r.refused) { rest(r.error, 600_000); return; }
+        if (trouble++ == 0) troubleSince = System.currentTimeMillis();
+        // one bad stretch of audio is not Google's fault, a quarter of an hour of errors is; so is refusing everything
+        if (trouble >= 4 && (r.code == 400 || System.currentTimeMillis() - troubleSince > 900_000))
+            rest("Google's speech service isn't working right now (" + r.error + ")", 600_000);
+    }
+
+    private static int sentToday;                            // requests since midnight in California (its free plan has 300 a day)
+    private static long sentUntil;
+    private static synchronized void count() {
+        if (System.currentTimeMillis() >= sentUntil) { sentToday = 0; sentUntil = System.currentTimeMillis() + quotaResetMs(); }
+        sentToday++;
+    }
+    static synchronized int geminiToday() { return System.currentTimeMillis() < sentUntil ? sentToday : 0; }
+    /** Another key: another account with its own allowance. */
+    static synchronized void geminiNewKey() { sentToday = 0; }
+
+    /**
+     * Transcribe up to a few minutes of speech. The languages may change in the middle of a sentence.
+     * @param words filled with the words and their times, if the service sends them. The list can have gaps: the text is the master.
+     */
+    Result gemini(byte[] wav, String lang, String hints, int who, List<Word> words) {
+        Result r = askGemini(wav, lang, hints, who, words);
+        if (!probe) judge(r);
+        return r;
+    }
+
+    private Result askGemini(byte[] wav, String lang, String hints, int who, List<Word> words) {
         long t0 = System.currentTimeMillis();
         HttpURLConnection c = null;
         try {
-            String ins;
-            switch (lang) {
-                case "hi": ins = "Transcribe this Hindi speech. Write Hindi in Devanagari script; English words may stay in English."; break;
-                case "mr": ins = "Transcribe this Marathi speech. Write Marathi in Devanagari script; English words may stay in English."; break;
-                case "en": ins = "Transcribe this English speech (Indian accent)."; break;
-                default: ins = "Transcribe this speech. The speaker may use English, Hindi or Marathi, possibly mixed. "
-                    + "Write Hindi and Marathi in Devanagari script and English in Latin letters.";
-            }
-            ins += " Output only the exact words spoken, with no quotes, labels or explanation. If there is no clear "
-                + "speech, output nothing. Never guess or invent words." + namesHint(hints);
-            if (prior != null && !prior.trim().isEmpty()) {
-                String tail = prior.length() > 200 ? prior.substring(prior.length() - 200) : prior;
-                ins += " This audio continues a recording whose earlier part was: \"" + tail.replace("\"", "'")
-                    + "\". Transcribe ONLY the new audio.";
-            }
-            JSONObject payload = new JSONObject()
-                .put("system_instruction", new JSONObject().put("parts", new JSONArray().put(new JSONObject().put("text", ins))))
-                .put("contents", new JSONArray().put(new JSONObject().put("role", "user").put("parts", new JSONArray()
-                    .put(new JSONObject().put("inline_data", new JSONObject().put("mime_type", "audio/wav")
-                        .put("data", android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP))))
-                    .put(new JSONObject().put("text", "Transcribe this audio.")))))
-                .put("generationConfig", new JSONObject().put("temperature", 0).put("maxOutputTokens", 2048));
-            c = (HttpURLConnection) new URL("https://generativelanguage.googleapis.com/v1beta/models/" + geminiModel + ":generateContent").openConnection();
+            if (!GEMINI.enter(who)) return fail(t0, "The speech service is busy.", 429);
+            count();
+            if (geminiModel > 0 && t0 - geminiModelSince > 6 * 3_600_000L) geminiModel = 0;       // maybe the best one is back
+            int asked = geminiModel;
+            double seconds = (wav.length - 44) / 32000.0;
+            // The languages are hints: always all three, because they are mixed in every meeting. The chosen one comes first.
+            JSONArray langs = new JSONArray();
+            for (String l : new String[] {lang, "en", "hi", "mr"}) if (l.matches("en|hi|mr") && !langs.toString().contains(l)) langs.put(l + "-IN");
+            JSONObject stt = new JSONObject().put("languageCodes", langs).put("wordTimestamp", true);    // without it, words around long pauses get lost
+            JSONArray names = new JSONArray();
+            for (String n : (hints == null ? "" : hints).split(",")) if (!n.trim().isEmpty()) names.put(n.trim());
+            if (names.length() > 0) stt.put("customVocabulary", names);
+            JSONObject config = new JSONObject().put("maxOutputTokens", (int) Math.min(16384, 512 + 40 * seconds)).put("audioTranscriptionConfig", stt);
+            // the audio is written straight into the connection: three minutes as one JSON text would need 30 MB of memory
+            byte[] before = "{\"contents\":[{\"role\":\"user\",\"parts\":[{\"inlineData\":{\"mimeType\":\"audio/wav\",\"data\":\"".getBytes(StandardCharsets.US_ASCII);
+            byte[] after = ("\"}}]}],\"generationConfig\":" + config + "}").getBytes(StandardCharsets.UTF_8);
+            c = (HttpURLConnection) new URL(geminiUrl + GEMINI_STT[asked] + ":generateContent").openConnection();
             c.setRequestMethod("POST");
             c.setConnectTimeout(10000);
-            c.setReadTimeout(60000);
+            c.setReadTimeout((int) (45000 + 300 * seconds));
             c.setDoOutput(true);
+            c.setFixedLengthStreamingMode(before.length + (wav.length + 2) / 3 * 4 + after.length);
             c.setRequestProperty("x-goog-api-key", geminiKey);
             c.setRequestProperty("Content-Type", "application/json");
-            try (OutputStream o = c.getOutputStream()) { o.write(payload.toString().getBytes(StandardCharsets.UTF_8)); }
-            int code = c.getResponseCode();
+            int code = 0;
+            try (OutputStream o = c.getOutputStream()) {
+                o.write(before);
+                for (int i = 0; i < wav.length; i += 49152)                             // a multiple of 3: no padding in the middle
+                    o.write(android.util.Base64.encode(wav, i, Math.min(49152, wav.length - i), android.util.Base64.NO_WRAP));
+                o.write(after);
+            } catch (SocketTimeoutException e) {
+                throw e;
+            } catch (java.io.IOException e) {                                           // refused before everything was sent? Then there is an answer
+                try { code = c.getResponseCode(); } catch (Exception x) { throw e; }
+            }
+            if (code == 0) code = c.getResponseCode();
             String body = read(code >= 400 ? c.getErrorStream() : c.getInputStream());
-            if (code != 200) {
-                String msg = body;
-                try { msg = new JSONObject(body).getJSONObject("error").optString("message", body); } catch (Exception ignored) { }
-                return fail(t0, "Gemini error " + code + ": " + msg.substring(0, Math.min(140, msg.length())));
-            }
+            if (code != 200) return geminiError(t0, code, body, retryAfter(c), asked);
+            GEMINI.accepted();
+            JSONObject o = new JSONObject(body), blocked = o.optJSONObject("promptFeedback");
+            JSONArray cands = o.optJSONArray("candidates");
+            JSONObject cand = cands == null ? null : cands.optJSONObject(0), content = cand == null ? null : cand.optJSONObject("content");
+            JSONArray parts = content == null ? null : content.optJSONArray("parts");
             StringBuilder text = new StringBuilder();
-            JSONArray cands = new JSONObject(body).optJSONArray("candidates");
-            if (cands != null && cands.length() > 0) {
-                JSONObject content = cands.getJSONObject(0).optJSONObject("content");
-                JSONArray parts = content == null ? null : content.optJSONArray("parts");
-                for (int i = 0; parts != null && i < parts.length(); i++) {
-                    JSONObject part = parts.getJSONObject(i);
-                    if (!part.optBoolean("thought")) text.append(part.optString("text"));
+            for (int i = 0; parts != null && i < parts.length(); i++) {                 // a new part starts at every change of language
+                JSONObject part = parts.optJSONObject(i), at = part == null ? null : part.optJSONObject("audioTranscription");
+                if (part == null || part.optBoolean("thought")) continue;
+                JSONArray w = at == null ? null : at.optJSONArray("words");
+                StringBuilder list = new StringBuilder();
+                for (int k = 0; w != null && k < w.length(); k++) {
+                    JSONObject x = w.optJSONObject(k);
+                    String word = x == null ? "" : x.optString("word").trim();
+                    if (word.isEmpty()) continue;
+                    list.append(list.length() > 0 ? " " : "").append(word);
+                    if (words != null) words.add(new Word(offset(x.optString("startOffset")), word));
                 }
+                String t = at == null ? "" : at.optString("text").trim();
+                if (t.isEmpty()) t = part.optString("text").trim();
+                if (t.isEmpty()) t = list.toString();
+                if (!t.isEmpty()) text.append(text.length() > 0 ? " " : "").append(t);
             }
-            String t = text.toString().trim().replaceAll("^(?i)(transcript(ion)?\\s*:)\\s*", "").replaceAll("^[\"“”']+|[\"“”']+$", "").trim();
-            if (t.matches("(?i)^[\\[(]?(no (clear )?speech|silence|inaudible|empty)[^\\w]*[\\])]?\\.?$")) t = "";
-            return new Result(t, true, "", (int) (System.currentTimeMillis() - t0));
+            String why = cand == null ? blocked == null ? "no answer in it" : blocked.optString("blockReason", "blocked") : cand.optString("finishReason", "STOP");
+            if (cand == null || text.length() == 0 && !why.equals("STOP")) return fail(t0, "Google gave no transcript for a part (" + why + ")", EMPTY);
+            Result r = new Result(text.toString(), true, "", (int) (System.currentTimeMillis() - t0));
+            r.cut = !why.equals("STOP");                                                // MAX_TOKENS: usually a loop
+            return r;
+        } catch (SocketTimeoutException e) {
+            return fail(t0, "Google took too long to answer.", TIMEOUT);
+        } catch (java.io.IOException e) {
+            return fail(t0, "Network error: " + e.getClass().getSimpleName() + " (is the internet on?)", NO_NETWORK);
         } catch (Exception e) {
-            return fail(t0, "Gemini network error: " + e.getClass().getSimpleName());
+            return fail(t0, "Unexpected answer from Google: " + e.getMessage(), EMPTY);
         } finally {
             if (c != null) c.disconnect();
         }
     }
 
-    /** @param prior words already transcribed earlier in the same recording (context only). */
-    Result transcribe(byte[] wav, String lang, String prior, String hints) throws Exception {
-        if (!geminiKey.isEmpty()) {
-            Result g = geminiTranscribe(wav, lang, prior, hints);
-            if (g.ok) return g;
-            android.util.Log.i("AIKC", "[stt] " + g.error + " - falling back to the NVIDIA speech model");
-        }
-        String system;
-        switch (lang) {
-            case "hi":
-                system = "You are a Hindi speech-to-text engine. You always write Hindi in Devanagari script "
-                    + "(for example: नमस्ते, आप कैसे हैं?), never in Latin letters. English words may stay in English.";
-                break;
-            case "mr":
-                system = "You are a Marathi (मराठी) speech-to-text engine. The audio is Marathi, not Hindi. You always "
-                    + "write Marathi in Devanagari script (for example: नमस्कार, तुम्ही कसे आहात?), never in Latin letters.";
-                break;
-            case "en":
-                system = "You are an English speech-to-text engine. The speaker has an Indian accent.";
-                break;
-            default:
-                system = "You are a speech-to-text engine for English, Hindi and Marathi (the speaker may mix them). "
-                    + "Write Hindi and Marathi in Devanagari script (for example: नमस्ते, आप कैसे हैं? / नमस्कार, तुम्ही कसे आहात?) "
-                    + "and English in Latin letters.";
-        }
-        system += " Output only the exact transcript, with no quotes or explanation. If there is no clear speech, output nothing."
-            + namesHint(hints);
-        if (prior != null && !prior.trim().isEmpty()) {
-            String tail = prior.length() > 200 ? prior.substring(prior.length() - 200) : prior;
-            system += " This audio continues a recording whose earlier part was: \"" + tail.replace("\"", "'")
-                + "\". Transcribe ONLY the new audio; do not repeat the earlier words.";
-        }
-        JSONArray content = new JSONArray()
-            .put(new JSONObject().put("type", "input_audio").put("input_audio",
-                new JSONObject().put("data", android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP)).put("format", "wav")))
-            .put(new JSONObject().put("type", "text").put("text", "Transcribe this audio."));
-        JSONArray msgs = new JSONArray().put(msg("system", system))
-            .put(new JSONObject().put("role", "user").put("content", content));
-        Result r = complete(msgs, 300, 0.0, 60000, sttModel);
-        if (!r.ok) return r;
-        String t = r.text.trim().replaceAll("^(?i)(transcript(ion)?\\s*:)\\s*", "").replaceAll("^[\"“”']+|[\"“”']+$", "").trim();
-        if (t.matches("(?i)^[\\[(]?(no (clear )?speech|silence|inaudible|empty)[^\\w]*[\\])]?\\.?$")) t = "";
-        return new Result(t, true, "", r.latencyMs);
+    /** "12.300s" -> 12.3 */
+    private static double offset(String s) {
+        try { return Double.parseDouble(s.endsWith("s") ? s.substring(0, s.length() - 1) : s); } catch (Exception e) { return -1; }
     }
 
-    /** CLEAR / FAINT / NONE: can the model actually understand speech in this clip? */
-    String clarity(byte[] wav) throws Exception {
-        JSONArray content = new JSONArray()
-            .put(new JSONObject().put("type", "input_audio").put("input_audio",
-                new JSONObject().put("data", android.util.Base64.encodeToString(wav, android.util.Base64.NO_WRAP)).put("format", "wav")))
-            .put(new JSONObject().put("type", "text").put("text",
+    private static Result refused(long t0, int code, String why) { Result r = fail(t0, why, code); r.refused = true; return r; }
+
+    private static Result geminiError(long t0, int code, String body, long retryAfterMs, int asked) {
+        String msg = body;
+        try { msg = new JSONObject(body).getJSONObject("error").optString("message", body); } catch (Exception ignored) { }
+        String low = body.toLowerCase(java.util.Locale.US), says = msg.replaceAll("https?://\\S+", "").trim();
+        if (low.contains("spending cap")) return refused(t0, 402, "The monthly spending limit of your Google account is reached.");
+        if (code == 402 || low.contains("prepayment credits")) return refused(t0, 402, "Your prepaid Google credit is used up.");
+        if (code == 429) {
+            Result r;
+            if (low.matches("(?s).*(\"quotavalue\"\\s*:\\s*\"0\"|limit: 0\\b).*")) return refused(t0, 403, "Google gives this account no free use of its speech service.");
+            if (low.contains("perday")) {                                                 // the free allowance of today is used up
+                r = fail(t0, "Google's free limit for today is used up - it goes on after " + quotaResetClock(), 429);
+                r.retryAfterMs = quotaResetMs();
+                r.dayLimit = true;
+                return r;
+            }
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"retryDelay\"\\s*:\\s*\"([0-9.]+)s\"").matcher(body);
+            long wait = retryAfterMs > 0 ? retryAfterMs : m.find() ? (long) (Double.parseDouble(m.group(1)) * 1000) : 0;
+            GEMINI.refused(wait);
+            r = fail(t0, "Google's speech service is busy.", 429);
+            r.retryAfterMs = wait;
+            return r;
+        }
+        if (low.contains("api_key_invalid") || low.contains("api key not valid") || code == 401)
+            return refused(t0, 401, "Google rejected the Gemini key (check Settings).");
+        if (low.contains("verification_required") || low.contains("must be verified"))
+            return refused(t0, 403, "Google wants to verify your account first: open aistudio.google.com on a computer and follow the steps there.");
+        if (low.contains("free tier is not available") || low.contains("failed_precondition"))
+            return refused(t0, 403, "Google offers this account no free plan. Use a key from another Google account, or turn on billing at aistudio.google.com.");
+        if (code == 403) return refused(t0, 403, "Google refused the Gemini key: " + says.substring(0, Math.min(140, says.length())));
+        if (code == 404) synchronized (Llm.class) {
+            if (geminiModel == asked && asked + 1 < GEMINI_STT.length) { geminiModel = asked + 1; geminiModelSince = t0; }     // retired: use the next one
+            if (geminiModel != asked) {                                                  // ... or a request at the same time already did
+                Result r = fail(t0, "Switching to " + geminiName(), 503);
+                r.retryAfterMs = 200;
+                return r;
+            }
+            return refused(t0, 404, "Google's speech models can't be reached with this key: " + says.substring(0, Math.min(100, says.length())));
+        }
+        return fail(t0, "Google error " + code + ": " + says.substring(0, Math.min(140, says.length())), code);
+    }
+
+    /** The daily allowance starts again at midnight in California. */
+    private static java.util.Calendar quotaReset() {
+        java.util.Calendar c = java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("America/Los_Angeles"));
+        c.add(java.util.Calendar.DAY_OF_MONTH, 1);
+        c.set(java.util.Calendar.HOUR_OF_DAY, 0);
+        c.set(java.util.Calendar.MINUTE, 1);
+        c.set(java.util.Calendar.SECOND, 0);
+        return c;
+    }
+    private static long quotaResetMs() { return Math.max(60_000, quotaReset().getTimeInMillis() - System.currentTimeMillis()); }
+    private static String quotaResetClock() { return new java.text.SimpleDateFormat("h:mm a", java.util.Locale.US).format(quotaReset().getTime()); }
+
+    /**
+     * Does this Gemini key work for speech? Asked with a real request (a second of faint noise): only that shows
+     * whether the account may use the service at all. @return null = works, else the problem in plain words.
+     */
+    static String checkGeminiKey(String key) throws Exception {
+        Llm l = new Llm("", "", "");
+        l.geminiKey = key;
+        l.probe = true;
+        byte[] second = new byte[32000];
+        java.util.Random x = new java.util.Random(1);
+        for (int i = 0; i < second.length; i += 2) {
+            int v = x.nextInt(61) - 30;
+            second[i] = (byte) v;
+            second[i + 1] = (byte) (v >> 8);
+        }
+        Result r = null;
+        for (int i = 0; i < 3; i++) {
+            r = l.gemini(Speech.wavBytes(second), "auto", "", Gate.USER, null);
+            if (r.ok || r.code == EMPTY || r.code == 429) return null;       // it understood the request; 429: the key is fine, only busy
+            if (r.code != 503) break;
+            Thread.sleep(700);                                               // overloaded, or that model is gone and the next one is tried
+        }
+        return r.code == NO_NETWORK ? "Could not reach Google. Is the internet on?"
+            : r.code == TIMEOUT || r.code >= 500 ? "Google's speech service doesn't answer right now. Please try again in a few minutes." : r.error;
+    }
+
+    /** CLEAR / FAINT / NONE: can the model actually understand speech in this clip? null = could not ask. */
+    String clarity(byte[] wav, int who) {
+        try {
+            JSONArray content = audio(wav,
                 "Listen to this audio. Can you clearly hear a person speaking words that you can understand? Answer with "
                 + "exactly one word: CLEAR (speech is easy to understand), FAINT (speech is too quiet, distant or unclear "
-                + "to understand), or NONE (no speech, only noise)."));
-        Result r = complete(new JSONArray().put(new JSONObject().put("role", "user").put("content", content)), 8, 0.0, 30000, sttModel);
-        if (!r.ok) return "CLEAR";                       // can't check: don't block real speech
-        String t = r.text.toUpperCase(java.util.Locale.US);
-        return t.contains("NONE") ? "NONE" : t.contains("FAINT") ? "FAINT" : "CLEAR";
+                + "to understand), or NONE (no speech, only noise).");
+            Opt o = new Opt(sttModel, 8, 0.0, 30000);
+            o.who = who;
+            Result r = complete(new JSONArray().put(new JSONObject().put("role", "user").put("content", content)), o);
+            if (!r.ok) return null;
+            String t = r.text.toUpperCase(java.util.Locale.US);
+            return t.contains("NONE") ? "NONE" : t.contains("FAINT") ? "FAINT" : "CLEAR";
+        } catch (Exception e) {
+            return null;
+        }
     }
 
+    // ------------------------------------------------------------------ meeting notes
     static final String NOTES_PROMPT =
-        "You are an expert meeting note taker. You get the transcript of a meeting or a spoken note. It comes from "
-      + "speech recognition, so words may be misheard, and it may mix English, Hindi and Marathi. Work out what was "
-      + "meant and write clear, faithful notes. Never invent facts, names, numbers or decisions that are not in the "
-      + "transcript. Return ONLY a JSON object with these keys:\n"
+        "You are an expert meeting note taker. You get the transcript of a meeting or a spoken note. It was made by "
+      + "automatic speech recognition from a small microphone in the room: there are no speaker names, it may mix "
+      + "English, Hindi and Marathi, and some lines are misheard or make no sense at all. Lines may start with the "
+      + "time, like [03:20]; \"(unclear)\" marks a part that could not be understood, and lines ending with \"(?)\" were "
+      + "hard to hear: their words are probably wrong.\n"
+      + "Work out from the context what was meant and write clear, faithful notes about the whole meeting, from its "
+      + "beginning to its end. Skip lines that make no sense, never build a point on a single garbled line, and use a "
+      + "\"(?)\" line only for the topic, never for facts, names or numbers. Never "
+      + "invent facts, names, numbers or decisions that are not in the transcript. If most of it is unusable, say so "
+      + "in the summary and list only what is certain. Return ONLY a JSON object with these keys:\n"
       + "  \"title\": short title, max 8 words\n"
-      + "  \"summary\": 2-3 sentence summary\n"
-      + "  \"key_points\": array of short strings (the main points, in order)\n"
-      + "  \"decisions\": array of short strings (empty array if none)\n"
-      + "  \"action_items\": array of short strings like \"Owner: task (deadline)\" (empty array if none)\n"
-      + "  \"oled\": the summary again in plain ASCII Latin letters only (romanized if not English), max 280 characters\n"
+      + "  \"summary\": 2-4 sentence summary\n"
+      + "  \"key_points\": array of short sentences: the main points in order (3-6 for a short meeting, up to 12 for a long one)\n"
+      + "  \"decisions\": array of short sentences (empty array if none)\n"
+      + "  \"action_items\": array of short sentences like \"Owner: task (deadline)\" (empty array if none)\n"
+      + "  \"oled\": \"\" if the summary is in English; otherwise the words of \"summary\" again, in Latin letters (max 280 characters)\n"
       + "  \"language\": \"en\", \"hi\" or \"mr\" - the language you wrote the notes in";
 
-    /** @param lang auto | en | hi | mr */
-    Result meetingNotes(String transcript, String lang) throws Exception {
+    /** @param lang auto | en | hi | mr; understood: percent of the talking that was heard clearly, -1 = unknown (typed text) */
+    Result meetingNotes(String transcript, String lang, int seconds, int understood) {
         String rule;
         switch (lang) {
             case "hi": rule = " Write the notes in Hindi (Devanagari script)."; break;
             case "mr": rule = " Write the notes in Marathi (Devanagari script)."; break;
             case "en": rule = " Write the notes in English."; break;
-            default: rule = " Write the notes in the main language of the meeting (Hindi and Marathi in Devanagari script).";
+            default: rule = " Write the notes in the main language of the meeting (Hindi and Marathi in Devanagari script); "
+                + "if the languages are mixed, write them in English.";
         }
-        JSONArray msgs = new JSONArray().put(msg("system", NOTES_PROMPT + rule))
-            .put(msg("user", "Transcript:\n" + transcript));
-        return complete(msgs, 1400, 0.2, 90000, model);
+        String about = seconds >= 60 ? "The meeting lasted " + Math.round(seconds / 60.0) + " minutes.\n" : "";
+        if (understood >= 0 && understood < 85) about += "Only about " + understood + "% of the talking was heard clearly"
+            + (understood < 50 ? ": say in the summary that most of this recording was hard to hear" : "") + ".\n";
+        try {
+            JSONArray msgs = new JSONArray().put(msg("system", NOTES_PROMPT + rule)).put(msg("user", about + "Transcript:\n" + transcript));
+            Result r = null;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                // Devanagari costs up to 3 tokens per character group: the old limit of 1400 cut the JSON off in the
+                // middle and the raw code ended up in the notes
+                Opt o = new Opt(model, 4000, attempt == 0 ? 0.2 : 0.5, 150000);
+                o.who = Gate.MEETING;
+                r = complete(msgs, o);
+                if (!r.ok || Notes.parse(r.text) != null) return r;
+            }
+            return fail(System.currentTimeMillis(), "The AI's notes could not be read.", EMPTY);
+        } catch (Exception e) {
+            return fail(System.currentTimeMillis(), "AI request failed: " + e.getMessage(), EMPTY);
+        }
     }
 
-    /** Shrink one part of a very long transcript to its facts (used before the final notes pass). */
-    Result condense(String part) throws Exception {
-        JSONArray msgs = new JSONArray()
-            .put(msg("system", "Condense this part of a meeting transcript into a compact list of every fact, point, "
-                + "decision, name, number, date and action item mentioned. Keep the original language. Do not add anything."))
-            .put(msg("user", part));
-        return complete(msgs, 900, 0.2, 90000, model);
+    /** One part of a very long transcript, shrunk to its facts (used before the final notes pass). */
+    Result condense(String part, int number, int of) {
+        try {
+            JSONArray msgs = new JSONArray()
+                .put(msg("system", "You get part " + number + " of " + of + " of a meeting transcript made by automatic speech recognition. "
+                    + "It may mix English, Hindi and Marathi, and some lines are misheard or nonsense: skip those. Lines ending with \"(?)\" are "
+                    + "probably wrong: use them only for the topic, and keep the (?). Write in English a compact "
+                    + "list of every topic, fact, decision, name, number, date and task that is clearly in it, in order, one per line, each "
+                    + "with its time like [12:40]. Do not add anything that is not there."))
+                .put(msg("user", part));
+            Opt o = new Opt(model, 2000, 0.2, 120000);
+            o.who = Gate.MEETING;
+            return complete(msgs, o);
+        } catch (Exception e) {
+            return fail(System.currentTimeMillis(), "AI request failed: " + e.getMessage(), EMPTY);
+        }
     }
 
+    // ------------------------------------------------------------------ requests
     private static JSONObject msg(String role, String content) throws Exception {
         return new JSONObject().put("role", role).put("content", content);
     }
 
     private Result complete(JSONArray messages, int maxTokens, double temperature, int timeoutMs, String useModel) throws Exception {
+        return complete(messages, new Opt(useModel, maxTokens, temperature, timeoutMs));
+    }
+
+    private Result complete(JSONArray messages, Opt opt) throws Exception {
         long t0 = System.currentTimeMillis();
-        if (apiKey.isEmpty()) return fail(t0, "NVIDIA API key is not set (open Settings).");
+        if (apiKey.isEmpty()) return fail(t0, "NVIDIA API key is not set (open Settings).", NO_KEY);
         JSONObject payload = new JSONObject()
-            .put("model", useModel).put("messages", messages).put("temperature", temperature)
-            .put("top_p", 0.9).put("max_tokens", maxTokens).put("stream", false)
+            .put("model", opt.model).put("messages", messages).put("temperature", opt.temperature)
+            .put("top_p", 0.9).put("max_tokens", opt.maxTokens).put("stream", false)
             .put("chat_template_kwargs", new JSONObject().put("enable_thinking", false));
-        String lastErr = "AI request failed.";
-        for (int attempt = 0; attempt < 2; attempt++) {
+        if (opt.repeatPenalty > 0) payload.put("repetition_penalty", opt.repeatPenalty);
+        byte[] data = payload.toString().getBytes(StandardCharsets.UTF_8);
+        Result last = fail(t0, "AI request failed.", NO_NETWORK);
+        for (int attempt = 0; attempt < opt.tries; attempt++) {
+            if (!NVIDIA.enter(opt.who)) return fail(t0, "The AI service is busy.", 429);
             HttpURLConnection c = null;
             try {
                 c = (HttpURLConnection) new URL(URL_CHAT).openConnection();
                 c.setRequestMethod("POST");
                 c.setConnectTimeout(10000);
-                c.setReadTimeout(timeoutMs);
+                c.setReadTimeout(opt.timeoutMs);
                 c.setDoOutput(true);
+                c.setFixedLengthStreamingMode(data.length);
                 c.setRequestProperty("Authorization", "Bearer " + apiKey);
                 c.setRequestProperty("Content-Type", "application/json");
                 c.setRequestProperty("Accept", "application/json");
-                try (OutputStream o = c.getOutputStream()) { o.write(payload.toString().getBytes(StandardCharsets.UTF_8)); }
+                try (OutputStream o = c.getOutputStream()) { o.write(data); }
                 int code = c.getResponseCode();
                 String body = read(code >= 400 ? c.getErrorStream() : c.getInputStream());
-                if (code == 400 && payload.has("chat_template_kwargs") && body.toLowerCase().contains("template")) {
-                    payload.remove("chat_template_kwargs");
-                    attempt--;
+                if (code == 400) {                                   // an option this model doesn't know: leave it out
+                    String b = body.toLowerCase(java.util.Locale.US);
+                    String drop = payload.has("chat_template_kwargs") && b.contains("template") ? "chat_template_kwargs"
+                        : payload.has("repetition_penalty") && b.contains("repetition_penalty") ? "repetition_penalty" : null;
+                    if (drop != null) {
+                        payload.remove(drop);
+                        data = payload.toString().getBytes(StandardCharsets.UTF_8);
+                        attempt--;
+                        continue;
+                    }
+                }
+                if (code == 429) {
+                    long after = retryAfter(c);
+                    NVIDIA.refused(after);
+                    last = fail(t0, "The AI service is busy (too many requests).", 429);
+                    last.retryAfterMs = after;
                     continue;
                 }
-                if ((code == 429 || code >= 500) && attempt == 0) { lastErr = "AI service busy (" + code + ")."; Thread.sleep(1000); continue; }
-                if (code == 401 || code == 403) return fail(t0, "NVIDIA rejected the API key (check Settings).");
-                if (code == 404 || code == 410) return fail(t0, "Model '" + useModel + "' is not available.");
-                if (code != 200) return fail(t0, "AI error " + code + ": " + body.substring(0, Math.min(120, body.length())));
-                JSONObject choice = new JSONObject(body).getJSONArray("choices").getJSONObject(0);
-                String content = choice.optJSONObject("message") == null ? "" : choice.getJSONObject("message").optString("content", "");
-                String text = Text.cleanReply(content).replaceAll("(?m)^\\s*-\\s+(LANG|ROMAN)", "$1");
-                if (text.isEmpty()) {
-                    return fail(t0, "length".equals(choice.optString("finish_reason"))
-                        ? "AI ran out of tokens before answering." : "AI returned an empty answer.");
+                NVIDIA.accepted();
+                if (code == 400 && body.contains("DEGRADED")) code = 503;    // that is how NVIDIA says that the model is down
+                if (code >= 500 || code == 408) {
+                    last = fail(t0, "The AI service has a problem (" + code + ").", code);
+                    if (attempt + 1 < opt.tries) Thread.sleep(1000);
+                    continue;
                 }
-                return new Result(text, true, "", (int) (System.currentTimeMillis() - t0));
+                if (code == 401 || code == 403) return fail(t0, "NVIDIA rejected the API key (check Settings).", code);
+                if (code == 404 || code == 410) return fail(t0, "Model '" + opt.model + "' is not available.", code);
+                if (code != 200) return fail(t0, "AI error " + code + ": " + body.substring(0, Math.min(120, body.length())), code);
+                JSONObject choice = new JSONObject(body).getJSONArray("choices").getJSONObject(0);
+                JSONObject message = choice.optJSONObject("message");
+                // optString turns a JSON null (the model said nothing) into the word "null"
+                String content = message == null || message.isNull("content") ? "" : message.optString("content", "");
+                String text = Text.cleanReply(content).replaceAll("(?m)^\\s*-\\s+(LANG|ROMAN)", "$1");
+                boolean cut = "length".equals(choice.optString("finish_reason"));
+                if (text.isEmpty() && !opt.emptyOk)
+                    return fail(t0, cut ? "AI ran out of tokens before answering." : "AI returned an empty answer.", EMPTY);
+                Result r = new Result(text, true, "", (int) (System.currentTimeMillis() - t0));
+                r.cut = cut;
+                return r;
             } catch (SocketTimeoutException e) {
-                lastErr = "The AI took too long to answer.";
+                last = fail(t0, "The AI took too long to answer.", TIMEOUT);
             } catch (java.io.IOException e) {
-                lastErr = "Network error: " + e.getClass().getSimpleName() + " (is mobile data on?)";
-                Thread.sleep(600);
+                last = fail(t0, "Network error: " + e.getClass().getSimpleName() + " (is the internet on?)", NO_NETWORK);
+                if (attempt + 1 < opt.tries) Thread.sleep(600);
             } finally {
                 if (c != null) c.disconnect();
             }
         }
-        return fail(t0, lastErr);
+        return last;
     }
 
-    private static Result fail(long t0, String error) {
-        return new Result("", false, error, (int) (System.currentTimeMillis() - t0));
+    /** "Retry-After: 20" in milliseconds, 0 if absent. */
+    private static long retryAfter(HttpURLConnection c) {
+        try { return Math.max(0, Long.parseLong(c.getHeaderField("Retry-After").trim())) * 1000; } catch (Exception e) { return 0; }
+    }
+
+    private static Result fail(long t0, String error, int code) {
+        Result r = new Result("", false, error, (int) (System.currentTimeMillis() - t0));
+        r.code = code;
+        return r;
     }
 
     static String read(InputStream in) throws java.io.IOException {

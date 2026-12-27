@@ -42,26 +42,42 @@ import java.util.List;
 public class MainActivity extends Activity {
     private static final int DISCOVERY_PORT = 8766;
     private static final String SETUP_URL = "file:///android_asset/setup.html";
-    static final String LOCAL_URL = "http://127.0.0.1:5000/";
+    static final String LOCAL_URL = "http://127.0.0.1:5000/", PREFS = "aikc";
 
-    private WebView web;
+    private WebView web;                       // null while the page is given up to save memory (see dropWeb)
+    private boolean resumed;
     private SharedPreferences prefs;
     private String serverUrl;
     private final Handler ui = new Handler(Looper.getMainLooper());
     private volatile boolean discovering = false;
     private int localRetries = 0;
+    private volatile int opening;              // counts the pages opened: a newer one ends the waiting for an older one
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
-        prefs = getSharedPreferences("aikc", MODE_PRIVATE);
+        prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         if (!prefs.getBoolean("v2", false)) {
             // v2: the phone is the brain. Start there (the laptop is one tap away in Switch server).
             prefs.edit().putBoolean("v2", true).putBoolean("brain_on", true).putString("server", LOCAL_URL).apply();
         }
         serverUrl = prefs.getString("server", LOCAL_URL);
         if (brainOn()) BrainService.start(this);
+        createWeb();
+        askBatteryExemption();
+    }
 
+    /** The page is not needed or its process is gone. It is built again when somebody looks at the app. */
+    private void dropWeb() {
+        WebView old = web;
+        web = null;
+        if (old == null) return;
+        android.view.ViewGroup parent = (android.view.ViewGroup) old.getParent();
+        if (parent != null) parent.removeView(old);
+        old.destroy();
+    }
+
+    private void createWeb() {
         web = new WebView(this);
         web.setBackgroundColor(0xFF0A0E1C);
         setContentView(web);
@@ -90,7 +106,7 @@ public class MainActivity extends Activity {
             @Override
             public void onReceivedError(WebView view, WebResourceRequest req, WebResourceError err) {
                 if (!req.isForMainFrame() || req.getUrl().toString().startsWith("file:")) return;
-                if (LOCAL_URL.equals(serverUrl) && brainOn() && localRetries++ < 15) {
+                if (LOCAL_URL.equals(serverUrl) && brainOn() && localRetries++ < 5) {
                     ui.postDelayed(() -> loadApp(), 700);    // the brain is still starting up
                     return;
                 }
@@ -100,6 +116,18 @@ public class MainActivity extends Activity {
             @Override
             public void onPageFinished(WebView view, String url) {
                 if (url != null && url.startsWith("http")) localRetries = 0;
+            }
+
+            /**
+             * Android ends the process that draws the page when the phone runs out of memory. If the app doesn't
+             * answer this with true, Android kills the whole app as well: the brain, and a meeting being recorded.
+             */
+            @Override
+            public boolean onRenderProcessGone(WebView view, android.webkit.RenderProcessGoneDetail detail) {
+                if (view != web) return true;
+                dropWeb();
+                if (resumed) createWeb();
+                return true;
             }
         });
         web.setDownloadListener((url, userAgent, contentDisposition, mimeType, length) -> {
@@ -118,7 +146,6 @@ public class MainActivity extends Activity {
         });
 
         loadApp();
-        askBatteryExemption();
     }
 
     private boolean brainOn() { return prefs.getBoolean("brain_on", true); }
@@ -147,7 +174,23 @@ public class MainActivity extends Activity {
     }
 
     private void loadApp() {
-        web.loadUrl(serverUrl);
+        int my = ++opening;
+        String url = serverUrl;
+        if (web == null) return;
+        if (!LOCAL_URL.equals(url) || !brainOn()) { web.loadUrl(url); return; }
+        android.webkit.CookieManager.getInstance().setCookie(LOCAL_URL, "own=" + Brain.get(this).pageSecret + "; Path=/api/claude; HttpOnly; SameSite=Strict");
+        // The brain in this phone needs a moment after the start. The page is opened when it answers, not before.
+        new Thread(() -> {
+            for (int i = 0; i < 25 && my == opening; i++) {
+                try (java.net.Socket s = new java.net.Socket()) {
+                    s.connect(new java.net.InetSocketAddress("127.0.0.1", Brain.HTTP_PORT), 300);
+                    break;
+                } catch (Exception e) {
+                    android.os.SystemClock.sleep(150);
+                }
+            }
+            ui.post(() -> { if (my == opening && web != null) web.loadUrl(url); });
+        }, "open-page").start();
     }
 
     private void showSetup(String message) {
@@ -157,7 +200,8 @@ public class MainActivity extends Activity {
         if (serverUrl != null) q.add("last=" + Uri.encode(serverUrl));
         q.add("brain=" + (brainOn() ? "1" : "0"));
         if (!q.isEmpty()) url += "?" + android.text.TextUtils.join("&", q);
-        web.loadUrl(url);
+        opening++;
+        if (web != null) web.loadUrl(url);
     }
 
     private static String hostOf(String url) {
@@ -171,7 +215,7 @@ public class MainActivity extends Activity {
     }
 
     private void js(String code) {
-        ui.post(() -> web.evaluateJavascript(code, null));
+        ui.post(() -> { if (web != null) web.evaluateJavascript(code, null); });
     }
 
     // ------------------------------------------------------------------ discovery
@@ -311,6 +355,19 @@ public class MainActivity extends Activity {
             });
         }
 
+        /** The phone's list of apps that may start by themselves. Only the user can change it (see PhoneStops). */
+        @JavascriptInterface public void openAutoStart() {
+            ui.post(() -> {
+                try {                                            // Infinix, Tecno, itel
+                    startActivity(new Intent("com.cyin.himgr.applicationmanager.view.activities.AUTO_START_ACTIVITY"));
+                    toast("Switch on AI Keychain in this list");
+                } catch (Exception e) {
+                    startActivity(new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:" + getPackageName())));
+                    toast("Allow AI Keychain to start by itself and to run in the background");
+                }
+            });
+        }
+
         @JavascriptInterface public void copy(String text) {
             ui.post(() -> {
                 ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
@@ -322,7 +379,7 @@ public class MainActivity extends Activity {
     // ------------------------------------------------------------------ lifecycle
     @Override
     public void onBackPressed() {
-        if (web.canGoBack()) web.goBack();
+        if (web != null && web.canGoBack()) web.goBack();
         else super.onBackPressed();
     }
 
@@ -352,12 +409,29 @@ public class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        resumed = true;
+        if (web == null) createWeb();
         web.onResume();
+        if (brainOn()) Brain.get(this).worker.submit(Brain.get(this)::takeClaudeKey);
     }
 
     @Override
     protected void onPause() {
-        web.onPause();
+        resumed = false;
+        if (web != null) web.onPause();
         super.onPause();
+    }
+
+    /** The phone is short of memory and nobody is looking at the page: give its memory back, the brain needs little without it. */
+    @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        if (!resumed && level != TRIM_MEMORY_UI_HIDDEN) dropWeb();
+    }
+
+    @Override
+    protected void onDestroy() {
+        dropWeb();
+        super.onDestroy();
     }
 }

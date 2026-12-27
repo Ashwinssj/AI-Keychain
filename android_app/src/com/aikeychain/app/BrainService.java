@@ -22,13 +22,38 @@ public class BrainService extends Service {
     private WifiManager.WifiLock wifiLock;
     private WifiManager.MulticastLock multicastLock;
 
+    private static volatile boolean on;
+    private static volatile String shown = "";
+
     static void start(Context c) {
         Intent i = new Intent(c, BrainService.class);
         if (Build.VERSION.SDK_INT >= 26) c.startForegroundService(i);
         else c.startService(i);
     }
 
+    /** The line in the notification bar (silent). "" = nothing special going on. */
+    static void status(Context c, String text) {
+        if (!on || text.equals(shown)) return;
+        shown = text;
+        NotificationManager nm = (NotificationManager) c.getSystemService(NOTIFICATION_SERVICE);
+        if (nm != null) nm.notify(1, notification(c, text));
+    }
+
+    private static Notification notification(Context c, String text) {
+        PendingIntent open = PendingIntent.getActivity(c, 0, new Intent(c, MainActivity.class),
+            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(c, CHANNEL) : new Notification.Builder(c);
+        return b.setSmallIcon(R.drawable.ic_stat)
+            .setContentTitle("AI Keychain brain is on")
+            .setContentText(text.isEmpty() ? "Your keychain can connect to this phone (Wi-Fi or hotspot)" : text)
+            .setContentIntent(open)
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .build();
+    }
+
     static void stop(Context c) {
+        Watchdog.cancel(c);
         c.stopService(new Intent(c, BrainService.class));
     }
 
@@ -41,16 +66,9 @@ public class BrainService extends Service {
             ch.setDescription("Shown while the phone is the keychain's brain");
             nm.createNotificationChannel(ch);
         }
-        PendingIntent open = PendingIntent.getActivity(this, 0, new Intent(this, MainActivity.class),
-            PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
-        Notification.Builder b = Build.VERSION.SDK_INT >= 26 ? new Notification.Builder(this, CHANNEL) : new Notification.Builder(this);
-        Notification n = b.setSmallIcon(R.drawable.ic_stat)
-            .setContentTitle("AI Keychain brain is on")
-            .setContentText("Your keychain can connect to this phone (Wi-Fi or hotspot)")
-            .setContentIntent(open)
-            .setOngoing(true)
-            .build();
-        startForeground(1, n);
+        startForeground(1, notification(this, ""));
+        shown = "";
+        on = true;
 
         PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
         wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "aikc:brain");
@@ -67,12 +85,20 @@ public class BrainService extends Service {
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
+        Watchdog.next(this);
         Brain.get(this).start();
         return START_STICKY;
     }
 
     @Override
+    public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        Brain.get(this).trimMemory();
+    }
+
+    @Override
     public void onDestroy() {
+        on = false;
         Brain.get(this).stop();
         if (wakeLock != null && wakeLock.isHeld()) wakeLock.release();
         if (wifiLock != null && wifiLock.isHeld()) wifiLock.release();

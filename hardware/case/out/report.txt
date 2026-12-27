@@ -1,0 +1,351 @@
+AI Keychain case - build report
+===============================
+
+Summary
+-------
+  outer size      58.20 (X) x 65.20 (Y) x 21.60 (Z) mm without the keyring lug; 73.80 long with the lug   (measured on the model)
+  plungers        +0.80 mm proud of the outer front face (btn.z_tip 8.8 +/-0.6: +0.20 .. +1.40); square button caps on them, top 1.20 above the gold rings; travel to click 0.25
+  back_shell      closed: yes   volume 15.57 cm3   (printed solid: 19.3 g in PLA, 19.8 g in PETG)
+  front_shell     closed: yes   volume 7.23 cm3   (printed solid: 9.0 g in PLA, 9.2 g in PETG)
+  interference    none between the shells, the 11 coloured parts, the 3 button caps and the 29 dummy hardware bodies
+  coloured parts  8 to glue on (gold_crown_frame, 3 rings, 2 brackets, 2 green strips: 3.1 g gold, 0.06 g green in PLA) and 3 inlays (56 pieces); all closed: yes
+  tightest gaps   back_shell: board 0.00, antenna_coax 0.50, xiao_shield 0.50, mic_wires 0.60, usb_plug 0.75, boot 0.80   (full table below)
+                  front_shell: board 0.20, usb_plug 0.75, oled_pcb 0.80, oled_glass 1.00, oled_header 1.00, oled_lit 1.41   (full table below)
+  assembly        board lowered into the back shell: free; front shell lowered onto it: free; snap beads engage the back shell's wall: yes; button caps move freely
+  printing        all 8 STL files lie flat on Z = 0, are closed meshes and need no supports (see 'Printing')
+  warnings        0
+
+NOT MEASURED (read from photos or typical values; only look here if something does not fit)
+-------------------------------------------------------------------------------------------
+  boot.d_top       = 5.8   +/-0.7  too tall: the push pin holds BOOT down; too low: BOOT needs a longer press; then set case.boot_pin_gap (0.8) to 0.4
+  mic.d_face       = 3     +/-1    too deep: the sound tube squeezes the microphone and its thin wires; then set case.mic_tube_gap (1.6) to 0.8 if the wires lie flat
+  mic.d_max        = 3.5   +/-1    the same, over the solder blobs
+  btn.z_tip        = 8.8   +/-0.6  the button caps stand that much higher or lower; then print only the caps again
+  xiao.pin_tip_d   = 9.3   +/-0.6  too deep: the pins hit the back face and the case does not close; then set case.clear_back (1.3) to 0.5: the case gets thinner
+  usb.dc           = 6     +/-0.4  the cable plug hits the upper or lower edge of its opening; then case.usb_open_h (8) may go down to 7
+  usb.yc           = 39    +/-0.5  the cable plug hits a side of its opening; then case.usb_open_w (14) may go down to 13
+  board.t          = 1.6   +/-0.2  thicker: the shells do not close fully
+  oled.lit_xc      = 25.3  +/-0.8  the picture sits off centre in the window
+  oled.lit_yc      = 36.5  +/-0.8  the lower or upper pixel rows hide behind the bezel
+  if one of them turns out to be wrong: type the right number into params.json as "v", change its "src" to "owner", and build again
+
+What if an estimated value is wrong?  (mm)
+------------------------------------------
+                                               air  value may be off by  air left at worst
+  BOOT push pin above the button cap          0.80                 0.70               0.10   (boot.d_top)
+  sound tube above the microphone face        1.60                 1.00               0.60   (mic.d_face)
+  back face behind the XIAO pin tips          1.30                 0.60               0.70   (xiao.pin_tip_d)
+  back face behind battery + antenna          2.10                 0.60               1.50   (ant.d_max)
+  hold-downs above the board                  0.20                 0.20               0.00   (board.t)
+  front face above the OLED header stubs      1.00                 0.60               0.40   (oled.stub_z1 and board.t)
+  front face above the OLED glass             1.00                 0.60               0.40   (oled.glass_z1 and board.t)
+  USB opening beside the cable plug           0.83                 0.50               0.33   (usb.yc)
+  USB opening above / below the cable plug    0.75                 0.40               0.35   (usb.dc)
+  front face above the rims of the button caps  0.80                 0.60               0.20   (btn.z_tip)
+  switch bodies under the caps when pressed   0.85                 0.60               0.25   (btn.z_tip)
+
+Where the thickness comes from
+------------------------------
+  the case is 21.60 thick, 23.40 over the buttons; the inside of the back face lies 10.60 behind the board because of the deepest of these:
+      10.60  XIAO header pin tips (xiao.pin_tip_d + case.clear_back)
+      10.00  lower edge of the USB opening (usb.dc + case.usb_open_h / 2)
+       9.30  battery + antenna with room to swell (ant.d_max + case.batt_free)
+       8.30  tape on the XIAO (xiao.can_d + case.clear_back)
+  cutting the XIAO pin tips shorter saves up to 0.60 mm; after that the next line in the list is the limit
+
+Putting it together
+-------------------
+  - trim the white tape beside BOOT back to the shield can; move the two thin blue wires that pass BOOT a little apart and tape them down: the push pin's tip (1.6 dia) comes down between them
+  - press the thin wires on the microphone face flat; stick a soft foam ring (hole 4.4, about 2 thick) round the port: it closes the 1.6 gap to the sound tube
+  - lead the antenna cable and the green wire round the sound tube, not under it
+  - lower the board into the back shell; the foam ring may hold it up a little: press it down gently at its edges
+  - put the three square caps on the round plungers: the wide rim down, the long side across the case, as straight as you can by eye (a crumb of double-sided tape on a plunger keeps its cap straight and stops it rattling)
+  - lower the front shell straight down, look through the square holes and nudge a cap that does not find its hole with a toothpick; then press the two halves together at each side: four clicks
+  - BOOT test before closing: hold the board down with one finger on the front, beside the screen (it only lies loose on its posts), and press the end of the tab with the three lines from outside. It should move about 1.0 and click. No click: glue a drop of plastic on the pin tip; always pressed: file the pin tip shorter
+
+Case numbers derived from params.json
+-------------------------------------
+  board cavity      X -0.50..50.50   Y -0.50..57.50   (board 50 x 57 + 0.5 per side)
+  outer walls       X -4.10..54.10   Y -4.10..61.10   (shoulders; at the waists Y 21.0..48.0 the plain wall X -2.10 / 52.10, 1.6 thick)
+  look              corners cut 5.2 at 45 degrees; bevel 2.4 on the front, 1.6 on the back; flex slots 0.6 wide behind the shoulders, outer skin 1.40
+  front             tallest fixed part Z 6.00, inner ceiling Z 6.60, outer face Z 8.00
+  back              XIAO pin tips at depth 9.3 (+1.3), battery + antenna at 8.5 (+0.8) -> inner floor at depth 10.60 = Z -12.20, outer face Z -13.60
+                    free space behind battery + antenna: 2.10 mm (behind the bare cell face: 3.40)
+  split plane       Z 3.00   (front cavity height above it 3.60, back cavity depth below it 15.20)
+  outer size        58.20 (X) x 65.20 (Y, without the keyring lug) x 21.60 (Z) mm
+  button caps       9.4 x 6.8 in holes of 10.2 x 7.6; top at Z 9.80 = 1.20 above the gold rings; rim 11.8 x 9.2 at Z 5.00..5.80, 0.80 under the front face and 1.10 above the switch bodies
+  plunger           tip +0.80 mm proud of the outer front face (range +0.20 .. +1.40)
+  display window    X 9.59..41.01   Y 28.15..44.85
+  USB opening       -X wall, Y 32.00..46.00, Z -11.60..-3.60 (centre Y 39.00, Z -7.60); socket mouth 1.35 behind the outer wall surface
+  BOOT push pin     axis X 20.20, Y 43.50; button top Z -7.40; pin tip Z -8.20; pin length from the inner back face 4.00 (2.2 dia, last 1.6 mm 1.6 dia)
+  RESET pinhole     X 20.20, Y 34.50 (button top Z -7.40); guide sleeve 2.20 long, ends at Z -10.00
+  charge LED        X 1.40, Y 33.40 (top Z -6.25)
+  mic sound port    X 41.70, Y 38.50; labelled face Z -4.60; tube end Z -6.20; tube length from the inner back face 6.00
+  BOOT flexure tab  X 16.70 (free end) .. 33.70 (hinge), Y 39.72..45.72, slot 0.8; hinge 0.8 thick over 6; pin 13.5 from the hinge, moves 1.00 to click
+  mic rim pocket    +X wall cut back to X 51.20 (wall left 0.90) over Y 30.50..46.50, from Z -7.10 up to the split
+  board supports    top at Z -1.60 (board back face): corner_bl X -0.7..2.0 Y -0.7..2.0; corner_br X 46.0..50.7 Y -0.7..2.0; corner_tl X -0.7..2.0 Y 55.0..57.7; corner_tr X 48.0..50.7 Y 55.0..57.7; bottom_a X 13.9..18.9 Y -0.7..2.0; bottom_b X 29.1..34.1 Y -0.7..2.0; top X 31.5..36.5 Y 51.0..57.7; top_b X 9.5..14.5 Y 51.0..57.7; right X 46.0..49.9 Y 21.5..26.5
+  keyring lug       centre X 25.00, hole 5 at Y 64.60, outer radius 5.10, ends at Y 69.70, Z -13.60..-9.60; case length with the lug 73.80
+  front shell       side wall 2.60 thick above the split (inner face X 0.50..49.50, Y 0.50..56.50); air over the OLED header stubs 1.00 (with the 0.4 deep pocket over them), over the glass 1.00
+  hold-downs        underside Z 0.20 (0.2 above the board): corner_bl X 0.30..2.00 Y 0.30..2.00; corner_br X 46.00..49.70 Y 0.30..2.00; corner_tl X 0.30..2.00 Y 55.00..56.70; corner_tr X 48.00..49.70 Y 55.00..56.70; top X 31.50..36.50 Y 52.00..56.70; top_b X 9.50..14.50 Y 52.00..56.70; right X 46.00..49.70 Y 21.50..26.50   (none above bottom_a: the solder-pad field is there, bottom_b: the solder-pad field is there)
+  USB bridge tab    X -2.10..-0.50, Y 32.20..45.80, hangs from the rim down to Z -3.60 (6.60 long)
+
+Buttons
+-------
+  three loose square caps 9.4 x 6.8 in holes of 10.2 x 7.6 (0.4 of air all round); a blind hole 4.0 dia, 3.8 deep, slips over the 3.5 plunger
+  a rim 11.8 x 9.2 at the foot keeps each cap inside; it has 0.80 of air under the front face and 1.10 above the switch body (needed: 0.6 and 0.85)
+  moved on the model 0.85 down and 0.60 up, in the middle and pushed 0.20 aside: nothing touches
+  a finger pushes the cap directly: nothing but the switch itself (about 1.6 N) has to be pressed.  If the real plungers are higher or lower, only 5_button_caps_black.stl changes (btn.z_tip)
+     btn.z_tip   cap above the front face    cap above the gold ring   (travel to click 0.25)
+     8.20     -0.6                  +1.20                      +0.60
+     8.80  nominal                  +1.80                      +1.20
+     9.40     +0.6                  +2.40                      +1.80
+  BOOT: press the grooved spot on the back; the tab moves 1.00 mm to click and pushes back with about 0.7 N (PETG); stretch at the hinge 0.8 %, 1.3 % if the button sits 0.7 mm lower than assumed
+
+Joint between the two shells
+----------------------------
+  split plane Z 3.00: back shell = Z -13.60..3.00, front shell = Z 3.00..8.00; rims meet flat, full wall thickness 1.6
+  back shell: plain wall, inner face = board cavity X -0.50..50.50, Y -0.50..57.50, corner radius 0.5
+  front shell tongue (built): outer face 0.20 inside the cavity wall (X -0.30..50.30, Y -0.30..57.30, corner radius 0.40), 0.8 thick (inner face 1.00 inside the cavity wall), from Z 3.00 down to Z 0.50; lead-in: the lowest 0.6 mm of its outer face slopes 0.3 inward
+  snap grooves in the back shell wall (built): 45 degree flanks, 1.32 high at the wall face, 0.50 deep, centre line at Z 1.60:
+      left_low    -X wall, centre Y 16.00, 6.00 long (bead 5.00)
+      right_low   +X wall, centre Y 16.00, 6.00 long (bead 5.00)
+      left_high   -X wall, centre Y 50.00, 6.00 long (bead 5.00)
+      right_high  +X wall, centre Y 50.10, 6.00 long (bead 5.00)   (moved from Y 50.00 to stay clear of the neighbouring cut-out)
+  front shell snap beads (built): 45 degree flanks, 0.2 wide crest, 0.55 high, centre line at Z 1.80, 0.2 higher than their grooves so the halves do not rattle; they reach 0.35 behind the wall face
+  USB notch in the back shell's -X wall (built): Y 32.00..46.00, through the wall X -2.10..-0.50 (waist), from Z -11.60 up to the split
+  front shell bridge tab (built): fills the notch from Z -3.60 to Z 3.00, Y 32.20..45.80 (0.2 gap per side), in the wall thickness; lower corners rounded 0.5 as a lead-in
+  fingernail slot (built, back shell): button-end wall, X 20.00..30.00, Z 2.20..3.00, 1.6 deep from the outside; its other half in the front shell's rim: up to Z 3.80, 2 deep
+  board: rests on the back shell's posts at Z -1.60; front face at Z 0; the front shell's hold-downs come down to Z 0.20
+
+Joint clearances measured on the built model (mm)
+-------------------------------------------------
+  tongue to wall, left (-X) side          0.200   (asked for 0.20)
+  tongue to wall, right (+X) side         0.200   (asked for 0.20)
+  tongue to wall, button end (-Y)         0.200   (asked for 0.20)
+  tongue to wall, OLED end (+Y)           0.200   (asked for 0.20)
+  snap bead to groove, upper flank, left_low  0.009   (asked for 0.01)
+  snap bead to groove, left_low           0.150   (asked for 0.15)
+  snap bead to groove, upper flank, right_low  0.009   (asked for 0.01)
+  snap bead to groove, right_low          0.150   (asked for 0.15)
+  snap bead to groove, upper flank, left_high  0.009   (asked for 0.01)
+  snap bead to groove, left_high          0.150   (asked for 0.15)
+  snap bead to groove, upper flank, right_high  0.009   (asked for 0.01)
+  snap bead to groove, right_high         0.150   (asked for 0.15)
+  USB bridge tab to notch, lower side     0.200   (asked for 0.20)
+  USB bridge tab to notch, upper side     0.200   (asked for 0.20)
+  rim to rim at the split plane           0.000   (asked for 0.00)
+
+Shells
+------
+  back_shell     closed: yes   volume 15.57 cm3   size 58.20 x 73.80 x 16.60   (X -4.10..54.10, Y -4.10..69.70, Z -13.60..3.00)
+  front_shell    closed: yes   volume 7.23 cm3   size 58.20 x 65.20 x 11.60   (X -4.10..54.10, Y -4.10..61.10, Z -3.60..8.00)
+  outer size of the closed case, measured on the model: 58.20 (X) x 73.80 (Y, with the keyring lug; 65.20 without) x 21.60 (Z) mm
+  1_front_black.stl: 48610 triangles, print orientation X 0.00..58.20, Y 0.00..65.20, Z 0.00..11.60, open edges 0
+  2_back_black.stl: 155954 triangles, print orientation X 0.00..58.20, Y 0.00..73.80, Z 0.00..16.60, open edges 0
+  3_gold_parts.stl: 59410 triangles, print orientation X 0.00..82.98, Y 0.00..58.96, Z 0.00..5.20, open edges 0
+  4_green_strips.stl: 1424 triangles, print orientation X 0.00..10.18, Y 0.00..23.52, Z 0.00..1.00, open edges 0
+  5_button_caps_black.stl: 122714 triangles, print orientation X 0.00..47.40, Y 0.00..9.20, Z 0.00..4.80, open edges 0
+  colour_printer/front_labels_gold.stl: 16490 triangles, print orientation X 8.71..47.92, Y 58.40..61.28, Z 0.00..0.40, open edges 0
+  colour_printer/back_art_gold.stl: 33436 triangles, print orientation X 5.65..52.50, Y 3.70..61.30, Z 0.00..0.40, open edges 0
+  colour_printer/back_art_green.stl: 19156 triangles, print orientation X 5.90..52.40, Y 3.70..60.27, Z 0.00..0.40, open edges 0
+  case.sc re-opens with 45 bodies, 456 timeline entries and 386 parameters, no errors; timeline folders in the file: Dummy hardware (67), Back shell (107), Front shell (68), Gold and green front parts, labels (178), Button caps (21), Back artwork (7), Snap beads of the front shell (8)
+
+Printing (measured on the exported STL files, as they lie: Z up, bed at Z = 0)
+------------------------------------------------------------------------------
+  1_front_black.stl                        58.20 x 65.20 x 11.60 mm, 48610 triangles, 0 open edges; lies on: outer front face (1331 mm2 on the bed)
+           flat faces printed as bridges (floors of recesses, engravings, holes): 1026 mm2, the longest free bridge 4.2 mm (up to 6 is fine); other overhangs steeper than 48 deg: none
+  2_back_black.stl                         58.20 x 73.80 x 16.60 mm, 155954 triangles, 0 open edges; lies on: outer back face (2424 mm2 on the bed)
+           flat faces printed as bridges (floors of recesses, engravings, holes): 834 mm2, the longest free bridge 3.1 mm (up to 6 is fine); other overhangs steeper than 48 deg: none
+  3_gold_parts.stl                         82.98 x 58.96 x 5.20 mm, 59410 triangles, 0 open edges; lies on: crown on its underside, the rings and the two brackets on their top faces (706 mm2 on the bed)
+           flat faces printed as bridges (floors of recesses, engravings, holes): 255 mm2, the longest free bridge 2.3 mm (up to 6 is fine); other overhangs steeper than 48 deg: none
+  4_green_strips.stl                       10.18 x 23.52 x 1.00 mm, 1424 triangles, 0 open edges; lies on: undersides (37 mm2 on the bed)
+           flat faces printed as bridges (floors of recesses, engravings, holes): 0 mm2; other overhangs steeper than 48 deg: none
+  5_button_caps_black.stl                  47.40 x 9.20 x 4.80 mm, 122714 triangles, 0 open edges; lies on: the rims at their feet (261 mm2 on the bed)
+           flat faces printed as bridges (floors of recesses, engravings, holes): 38 mm2, the longest free bridge 3.9 mm (up to 6 is fine); other overhangs steeper than 48 deg: none
+  colour_printer/front_labels_gold.stl     39.21 x 2.88 x 0.40 mm, 16490 triangles, 0 open edges; lies on: outer face, in the same position as the shell (30 mm2 on the bed)
+           flat faces printed as bridges (floors of recesses, engravings, holes): 0 mm2; other overhangs steeper than 48 deg: none
+  colour_printer/back_art_gold.stl         46.85 x 57.60 x 0.40 mm, 33436 triangles, 0 open edges; lies on: outer face, in the same position as the shell (426 mm2 on the bed)
+           flat faces printed as bridges (floors of recesses, engravings, holes): 0 mm2; other overhangs steeper than 48 deg: none
+  colour_printer/back_art_green.stl        46.50 x 56.57 x 0.40 mm, 19156 triangles, 0 open edges; lies on: outer face, in the same position as the shell (199 mm2 on the bed)
+           flat faces printed as bridges (floors of recesses, engravings, holes): 0 mm2; other overhangs steeper than 48 deg: none
+  supports: none needed; print every part exactly as its file lies
+  smallest features: BOOT push pin 2.2 dia x 4.00 long, its tip 1.6 dia; slot round the BOOT tab 0.8 wide; BOOT tab hinge 0.8 thick; tongue 0.8 thick; snap beads 0.55 high; sound holes 1; sound tube wall 0.8; RESET hole 1.5; LED hole 2.2; wall behind the mic rim pocket 0.90
+  all heights that matter for the fit are whole 0.2 mm layers: back shell inner back face 1.4; back shell BOOT hinge 0.8; back shell BOOT push pin tip 5.4; back shell sound tube end 7.4; back shell board support posts 12.0; back shell rim 16.6; front shell inner front face 1.4; front shell rim 5.0; front shell hold-downs 7.8
+  suggested: 0.4 mm nozzle, 0.2 mm layers (gold parts: 0.1 to 0.12, so the V and the horns come out smooth), 2 perimeters for the black parts (their 1.6 mm walls and the tongue still become solid, and no third line runs in the air over the recesses), 3 for gold and green, 20 % infill, no supports; a 3 mm brim only for the gold parts (the two brackets stand on a narrow edge); PETG for the black shells (the BOOT tab and the snaps bend); with several colours in one print use the same plastic for all of them
+  slicer: elephant-foot compensation 0.1 mm, not more (at 0.2 the narrow strips of the outer faces become thinner than a line); put the seam at a rear corner, not on the tongue or in the button holes
+  after printing: small holes come out 0.1-0.2 mm undersize (clear them with a drill bit or a pin); check that the slot round the BOOT tab is open on its three sides (the fourth side, between the two round holes, is the hinge) and that the tab springs back
+
+Coloured parts and button caps
+------------------------------
+  body               pieces  volume mm3               X               Y             Z   nearest dummy hardware
+  gold_crown_frame        1      1968.8    1.90..48.10    17.90..76.86    7.60..12.50  oled_header 1.60
+  gold_ring_left          1        31.5    2.28..15.28     3.32..13.72    7.70..8.60   plunger_left 2.25
+  gold_ring_mid           1        31.5   17.52..30.52     3.32..13.72    7.70..8.60   plunger_mid 2.25
+  gold_ring_right         1        31.5   32.76..45.76     3.32..13.72    7.70..8.60   plunger_right 2.25
+  gold_side_left          1       205.6   -3.60..-0.71    19.78..49.22    3.20..8.40   board 3.88
+  green_side_left         1        25.8   -1.49..0.60     22.74..46.26    7.20..8.20   xiao_hdr_a 6.15
+  gold_side_right         1       205.6   50.71..53.60    19.78..49.22    3.20..8.40   board 3.88
+  green_side_right        1        25.8   49.40..51.49    22.74..46.26    7.20..8.20   mic_joints 7.12
+  gold_labels            12        11.9    4.61..43.82    -0.18..2.70     7.60..8.00   plunger_left at least 4.07   (inlay, fills its engraving exactly)
+  gold_back_art          21       170.4    1.55..48.40    -0.40..57.20  -13.60..-13.20 xiao_hdr_a at least 2.30   (inlay, fills its engraving exactly)
+  green_back_art         23        79.7    1.80..48.30    -0.40..56.17  -13.60..-13.20 xiao_hdr_a at least 2.30   (inlay, fills its engraving exactly)
+  button_cap_left         1       283.4    2.88..14.68     3.92..13.12    5.00..9.80   plunger_left 0.00
+  button_cap_mid          1       283.4   18.12..29.92     3.92..13.12    5.00..9.80   plunger_mid 0.00
+  button_cap_right        1       283.4   33.36..45.16     3.92..13.12    5.00..9.80   plunger_right 0.00
+
+Dummy hardware (29 bodies; all closed single solids, sizes checked against params.json)
+--------------
+  body                               X               Y               Z
+  hw_board                0.00..50.00     0.00..57.00    -1.60..0.00  
+  hw_oled_pcb             7.60..43.00    17.70..51.20     2.90..4.10  
+  hw_oled_glass           8.00..42.50    22.90..45.90     4.10..5.60  
+  hw_oled_lit            10.59..40.01    29.15..43.85     5.50..5.60  
+  hw_oled_header         20.00..30.50    47.50..51.00    -5.50..6.00  
+  hw_sw_left              4.78..12.78     5.02..12.02     0.00..3.90  
+  hw_plunger_left         7.03..10.53     6.77..10.27     3.90..8.80  
+  hw_sw_mid              20.02..28.02     5.02..12.02     0.00..3.90  
+  hw_plunger_mid         22.27..25.77     6.77..10.27     3.90..8.80  
+  hw_sw_right            35.26..43.26     5.02..12.02     0.00..3.90  
+  hw_plunger_right       37.51..41.01     6.77..10.27     3.90..8.80  
+  hw_mic_joints          43.34..45.34    32.92..42.54     0.00..1.50  
+  hw_xiao_pcb             0.80..21.80    30.10..47.90    -5.85..-4.65 
+  hw_xiao_hdr_a           2.43..20.21    30.11..32.65   -10.90..1.50  
+  hw_xiao_hdr_b           2.43..20.21    45.35..47.89   -10.90..1.50  
+  hw_xiao_shield          4.00..18.90    32.80..45.20    -8.60..-5.85 
+  hw_usb_shell           -0.75..6.60     34.53..43.47    -9.23..-5.97 
+  hw_usb_plug           -21.25..5.40     32.83..45.17   -10.85..-4.35 
+  hw_boot                18.95..21.45    42.00..45.00    -7.40..-5.85 
+  hw_reset               18.95..21.45    33.00..36.00    -7.40..-5.85 
+  hw_charge_led           0.90..1.90     32.90..33.90    -6.25..-5.85 
+  hw_ufl                 17.90..24.60    37.40..40.60    -8.35..-5.85 
+  hw_mic                 34.80..48.80    31.50..45.50    -5.10..-2.40 
+  hw_mic_wires           36.50..43.00    32.00..44.50    -5.60..-4.55 
+  hw_mic_coax            34.80..38.30    31.00..36.00    -6.60..-4.60 
+  hw_battery              4.00..39.20     7.90..27.80    -8.80..-4.80 
+  hw_antenna_coax         4.00..45.50     4.10..31.00   -10.10..-1.60 
+  hw_wire_zone           21.80..34.80    31.00..41.50    -6.10..-1.60 
+  hw_tape_blob           28.10..35.00    29.90..33.10    -5.10..-1.60 
+
+  hardware stack: plunger tips Z 8.80 to deepest back point Z -10.90 = 19.70 mm (owner's rough figure: about 20)
+
+Interference
+------------
+  none: both shells, all 11 coloured parts and the 3 button caps checked against each other and all 29 dummy hardware bodies
+
+Smallest clearance between each shell and each dummy hardware body (mm)
+-----------------------------------------------------------------------
+  body                    back_shell   front_shell
+  hw_board                      0.00          0.20   (back: the board rests on the support posts; front: hold-downs, case.hold_gap above the board)
+  hw_oled_pcb                   4.50          0.80
+  hw_oled_glass                 6.69          1.00
+  hw_oled_lit                   9.66          1.41
+  hw_oled_header                1.91          1.00
+  hw_sw_left                    3.60          2.92
+  hw_plunger_left               7.33          2.05
+  hw_sw_mid                     3.60          2.92
+  hw_plunger_mid                7.33          2.05
+  hw_sw_right                   3.60          2.92
+  hw_plunger_right              7.33          2.05
+  hw_mic_joints                 5.70          4.16
+  hw_xiao_pcb                   1.30          1.67
+  hw_xiao_hdr_a                 1.05          2.20
+  hw_xiao_hdr_b                 0.95          2.20
+  hw_xiao_shield                0.50          5.03   (back: push pin beside the shield can / tape wad)
+  hw_usb_shell                  2.37          2.37
+  hw_usb_plug                   0.75          0.75
+  hw_boot                       0.80         10.27
+  hw_reset                      2.60         13.36
+  hw_charge_led                 1.66          2.65
+  hw_ufl                        2.10         13.16
+  hw_mic                        1.21          2.98
+  hw_mic_wires                  0.60          7.86
+  hw_mic_coax                   1.22         10.13
+  hw_battery                    3.40          6.35
+  hw_antenna_coax               0.50          1.87
+  hw_wire_zone                  2.74          8.68
+  hw_tape_blob                  5.71          8.38
+
+Putting the board in (the assembled board lowered straight along Z into the back shell)
+---------------------------------------------------------------------------------------
+  free: checked at 15 heights, every 1 mm from the seat up to 15 mm; nothing touches the back shell on the way
+  closest on the way down: hw_board 0.50 mm; hw_antenna_coax 0.50 mm; hw_xiao_shield 0.78 mm; hw_xiao_hdr_a 1.06 mm; hw_xiao_pcb 1.30 mm; hw_mic_coax 1.36 mm
+
+Closing the case (the front shell lowered straight along -Z onto the tray with the board in it and the cable plugged in)
+---------------------------------------------------------------------------------------------------------------------
+  free: with the snap beads left out, checked at 17 heights (every 0.5 mm while the tongue is engaged, then every 1 mm, up to 14 mm); the front shell overlaps nothing on the way
+  closest on the way down: back_shell 0.20 mm; button_cap_right 0.40 mm; button_cap_mid 0.40 mm; button_cap_left 0.40 mm; hw_board 0.50 mm; hw_oled_pcb 0.80 mm; hw_usb_plug 1.25 mm
+  snap: the four beads overlap the back shell's wall between 0.15 and 1.50 mm above the seat (most at 0.75 mm: 3.72 mm3 in total, 0.35 mm deep). This is the intended snap: the wall has to spring out by that much; seated, the beads sit in their grooves with 0.15 mm of air, their upper sides 0.01 mm from the grooves' upper sides: the front cannot lift and rattle.
+
+Files
+-----
+  /home/karan/ardino/hardware/case/out/case.sc
+  /home/karan/ardino/hardware/case/out/case_with_hardware.step
+  /home/karan/ardino/hardware/case/out/case.step
+  /home/karan/ardino/hardware/case/out/print/1_front_black.stl
+  /home/karan/ardino/hardware/case/out/print/2_back_black.stl
+  /home/karan/ardino/hardware/case/out/print/3_gold_parts.stl
+  /home/karan/ardino/hardware/case/out/print/4_green_strips.stl
+  /home/karan/ardino/hardware/case/out/print/5_button_caps_black.stl
+  /home/karan/ardino/hardware/case/out/print/colour_printer/front_labels_gold.stl
+  /home/karan/ardino/hardware/case/out/print/colour_printer/back_art_gold.stl
+  /home/karan/ardino/hardware/case/out/print/colour_printer/back_art_green.stl
+  /home/karan/ardino/hardware/case/out/print/colour_printer/front_black_gold.3mf
+  /home/karan/ardino/hardware/case/out/print/colour_printer/back_black_gold_green.3mf
+  /home/karan/ardino/hardware/case/out/details/hardware_front.png
+  /home/karan/ardino/hardware/case/out/details/hardware_back.png
+  /home/karan/ardino/hardware/case/out/details/hardware_side_usb.png
+  /home/karan/ardino/hardware/case/out/details/hardware_bottom_edge.png
+  /home/karan/ardino/hardware/case/out/details/hardware_iso_front.png
+  /home/karan/ardino/hardware/case/out/details/hardware_iso_back.png
+  /home/karan/ardino/hardware/case/out/details/back_shell_outside_iso.png
+  /home/karan/ardino/hardware/case/out/details/back_shell_inside.png
+  /home/karan/ardino/hardware/case/out/details/back_shell_inside_iso.png
+  /home/karan/ardino/hardware/case/out/details/back_shell_with_board_iso.png
+  /home/karan/ardino/hardware/case/out/details/back_shell_usb_side.png
+  /home/karan/ardino/hardware/case/out/details/back_shell_usb_side_plug.png
+  /home/karan/ardino/hardware/case/out/details/section_usb_plan.png
+  /home/karan/ardino/hardware/case/out/details/front_shell_outside_iso.png
+  /home/karan/ardino/hardware/case/out/details/front_shell_inside.png
+  /home/karan/ardino/hardware/case/out/details/front_shell_inside_iso.png
+  /home/karan/ardino/hardware/case/out/details/front_shell_inside_iso_usb.png
+  /home/karan/ardino/hardware/case/out/details/case_front_iso.png
+  /home/karan/ardino/hardware/case/out/details/case_back_iso.png
+  /home/karan/ardino/hardware/case/out/details/case_front.png
+  /home/karan/ardino/hardware/case/out/details/case_back.png
+  /home/karan/ardino/hardware/case/out/details/case_usb_side.png
+  /home/karan/ardino/hardware/case/out/details/case_usb_corner_iso.png
+  /home/karan/ardino/hardware/case/out/details/case_see_through_front.png
+  /home/karan/ardino/hardware/case/out/details/case_see_through_back.png
+  /home/karan/ardino/hardware/case/out/details/case_see_through_iso.png
+  /home/karan/ardino/hardware/case/out/details/case_see_through_back_iso.png
+  /home/karan/ardino/hardware/case/out/details/section_buttons_oled.png
+  /home/karan/ardino/hardware/case/out/details/section_button_zoom.png
+  /home/karan/ardino/hardware/case/out/details/section_window_zoom.png
+  /home/karan/ardino/hardware/case/out/details/section_usb.png
+  /home/karan/ardino/hardware/case/out/details/section_usb_zoom.png
+  /home/karan/ardino/hardware/case/out/details/section_boot_pin.png
+  /home/karan/ardino/hardware/case/out/details/section_mic_tube.png
+  /home/karan/ardino/hardware/case/out/details/section_joint_snap.png
+  /home/karan/ardino/hardware/case/out/details/section_joint_lip.png
+  /home/karan/ardino/hardware/case/out/look_front.png
+  /home/karan/ardino/hardware/case/out/look_back.png
+  /home/karan/ardino/hardware/case/out/look_front_angle.png
+  /home/karan/ardino/hardware/case/out/look_back_angle.png
+  /home/karan/ardino/hardware/case/out/look_exploded.png
+  /home/karan/ardino/hardware/case/out/look_print_parts.png
+  /home/karan/ardino/hardware/case/out/look_front_and_back.png
+  /home/karan/ardino/hardware/case/out/compare_front.png
+  /home/karan/ardino/hardware/case/out/compare_back.png
+  /home/karan/ardino/hardware/case/out/report.txt
+  /home/karan/Documents/ai_keychain_case/case.sc
+  /home/karan/Documents/ai_keychain_case/case.step
+  /home/karan/Documents/ai_keychain_case/print/1_front_black.stl
+  /home/karan/Documents/ai_keychain_case/print/2_back_black.stl
+  /home/karan/Documents/ai_keychain_case/print/3_gold_parts.stl
+  /home/karan/Documents/ai_keychain_case/print/4_green_strips.stl
+  /home/karan/Documents/ai_keychain_case/print/5_button_caps_black.stl
+  /home/karan/Documents/ai_keychain_case/print/colour_printer/front_black_gold.3mf
+  /home/karan/Documents/ai_keychain_case/print/colour_printer/back_black_gold_green.3mf
+  /home/karan/Documents/ai_keychain_case/print/colour_printer/front_labels_gold.stl
+  /home/karan/Documents/ai_keychain_case/print/colour_printer/back_art_gold.stl
+  /home/karan/Documents/ai_keychain_case/print/colour_printer/back_art_green.stl

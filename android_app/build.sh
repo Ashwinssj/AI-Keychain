@@ -20,8 +20,8 @@ export JAVA_HOME="$TOOLS/jdk"
 export PATH="$JAVA_HOME/bin:$PATH"
 LIBS="$TOOLS/libs"                       # vosk-android + jna (classes.jar + arm64 .so)
 MODEL="${VOSK_MODEL:-$HOME/vosk-model-small-en-us-0.15}"
-VERSION_CODE=25
-VERSION_NAME=2.6.13
+VERSION_CODE=28
+VERSION_NAME=2.8.0
 
 rm -rf build
 mkdir -p build/gen build/classes build/dex build/assets/web build/lib/arm64-v8a
@@ -63,6 +63,6 @@ fi
 
 echo "[6/6] done: $(pwd)/ai-keychain.apk ($(du -h ai-keychain.apk | cut -f1))"
 if [ "${1:-}" = "install" ]; then
-  adb install -r ai-keychain.apk
+  adb install --no-incremental -r ai-keychain.apk      # the whole file at once: the cable may be pulled out right after
   adb shell monkey -p com.aikeychain.app -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1 || true
 fi

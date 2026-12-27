@@ -7,7 +7,8 @@
 #pragma once
 #include <Arduino.h>
 
-enum class Screen : uint8_t { BOOT, HOME, INFO, REC, THINKING, REPLY, CHAT, CHAT_REC, SLEEP, MUSIC, CHOICE };
+enum class Screen : uint8_t { BOOT, HOME, INFO, REC, THINKING, REPLY, CHAT, CHAT_REC, SLEEP, MUSIC, CHOICE, CLOCK,
+                              CLAUDE, CLAUDE_ONE, CLAUDE_ASK };   // sessions on the laptop, one of them, "send this?"
 enum class Icon : uint8_t { NONE, CHECK, CROSS, INFO, MIC, CHAT, WIFI };
 enum class React : uint8_t { Joy, Sad, Confused, Surprised };
 
@@ -68,10 +69,18 @@ bool musicPlaying();
 
 // Phone actions
 void notify(const char* app, const char* title, const char* text);   // pop-up card over any screen (6 s)
+void notifySecret(const char* app, const char* title, const char* text);   // the same, but not in the phone app's live picture
 bool notifyShowing();
 void dismissNotify();
 void setChoice(const char* kind, uint8_t count, const char* const* names, const char* const* subs, uint32_t timeoutMs);
 void setChoiceIndex(uint8_t i);
+
+// Claude pages (what they show is in Claude::state())
+uint8_t claudePages();                  // of the last answer; 0 = there is none
+void setClaudeCard(uint32_t timeoutMs); // the command that was understood, from its first line
+void claudeMore();                      // next lines of the card
+bool claudeAllSeen();                   // all of its lines have been on the display
+void claudeHint(const char* text);      // at the lower edge of the card for a moment, 21 letters; nothing ever covers the words
 
 const uint8_t* buffer();
 }

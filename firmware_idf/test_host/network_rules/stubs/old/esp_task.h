@@ -1,0 +1,3 @@
+#pragma once
+#define ESP_TASKD_EVENT_PRIO 20
+#define ESP_TASKD_EVENT_STACK 2560

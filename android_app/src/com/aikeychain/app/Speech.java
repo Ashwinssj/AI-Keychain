@@ -28,7 +28,8 @@ final class Speech {
     private final File modelDir;
     private volatile Model model;
     private volatile String error = "";
-    private volatile String state = "not loaded";
+    private volatile String state = "ready to load";
+    private volatile long lastUse;
     JSONObject lastStats = stats(0, -120, -120, 0, 1, true);
 
     Speech(Context ctx) {
@@ -48,15 +49,39 @@ final class Speech {
         } catch (Exception e) { return new JSONObject(); }
     }
 
-    /** Copy the bundled model out of the APK (first run), then load it. Safe to call repeatedly. */
-    synchronized boolean load() {
-        if (model != null) return true;
+    /** Copy the bundled model out of the APK (first run). */
+    synchronized boolean unpack() {
+        if (present()) return true;
         try {
-            if (!present()) {
-                state = "unpacking speech model";
-                copyAssetDir(ctx.getAssets(), MODEL, modelDir);
-                new File(modelDir, ".ready").createNewFile();
-            }
+            state = "unpacking speech model";
+            copyAssetDir(ctx.getAssets(), MODEL, modelDir);
+            new File(modelDir, ".ready").createNewFile();
+            state = "ready to load";
+            return true;
+        } catch (Throwable t) {
+            error = "Speech engine failed: " + t.getMessage();
+            state = "error";
+            return false;
+        }
+    }
+
+    /**
+     * Give its memory back when it wasn't used for a while. The model needs 160 MB, four fifths of the whole app:
+     * keeping it loaded "just in case" made the phone kill the app several times a day.
+     */
+    synchronized void unloadIfIdle(long ms) {
+        if (model == null || System.currentTimeMillis() - lastUse < ms) return;
+        model.close();
+        model = null;
+        state = "ready to load";
+    }
+
+    /** Load the offline model. Safe to call repeatedly. */
+    synchronized boolean load() {
+        lastUse = System.currentTimeMillis();
+        if (model != null) return true;
+        if (!unpack()) return false;
+        try {
             state = "loading speech model";
             org.vosk.LibVosk.vosk_set_log_level(-1);
             model = new Model(modelPath());
@@ -125,8 +150,45 @@ final class Speech {
         return out;
     }
 
+    /**
+     * Bring a stretch of a meeting to a steady level. The loud speech sets it, not a single click or a cough:
+     * those rare peaks are rounded off. @return null if nothing in it is louder than the mic's own hiss
+     */
+    static byte[] level(byte[] pcm) {
+        int n = pcm.length / 2;
+        if (n == 0) return null;
+        double sum = 0, acc = 0;
+        for (int i = 0; i < n; i++) sum += (short) ((pcm[2 * i] & 0xff) | (pcm[2 * i + 1] << 8));
+        double dc = sum / n;
+        int[] hist = new int[65537];
+        for (int i = 0; i < n; i++) {
+            double v = (short) ((pcm[2 * i] & 0xff) | (pcm[2 * i + 1] << 8)) - dc;
+            acc += v * v;
+            hist[(int) Math.min(65536, Math.abs(v))]++;
+        }
+        int loud = 65536, left = (int) (n * 0.003);
+        while (loud > 0 && (left -= hist[loud]) >= 0) loud--;
+        double rms = Math.sqrt(acc / n);
+        if (rms < SILENCE_RMS && n > 10 * RATE) {                        // nearly all silence, but one short remark in it counts (0.3 s)
+            float[] db = loudness(pcm);
+            java.util.Arrays.sort(db);
+            rms = Math.pow(10, db[db.length - 19] / 20);
+        }
+        if (rms < SILENCE_RMS || loud < 1) return null;
+        double gain = Math.min(MAX_GAIN, 0.35 * 32767 / loud) / 32767;
+        byte[] out = new byte[n * 2];
+        for (int i = 0; i < n; i++) {
+            double v = ((short) ((pcm[2 * i] & 0xff) | (pcm[2 * i + 1] << 8)) - dc) * gain, a = Math.abs(v);
+            if (a > 0.6) v = Math.signum(v) * (0.6 + 0.4 * Math.tanh((a - 0.6) / 0.4));
+            int s = (int) (v * 32767);
+            out[2 * i] = (byte) s;
+            out[2 * i + 1] = (byte) (s >> 8);
+        }
+        return out;
+    }
+
     /** Offline English recognition of already-conditioned PCM. Throws if the engine isn't available. */
-    String recognizeOffline(byte[] clean) throws Exception {
+    synchronized String recognizeOffline(byte[] clean) throws Exception {
         if (!load()) throw new Exception(error);
         try (Recognizer rec = new Recognizer(model, RATE)) {
             for (int i = 0; i < clean.length; i += 8000) {
@@ -229,6 +291,58 @@ final class Speech {
             r.put("verdict", verdict).put("tips", tips);
         } catch (Exception ignored) { }
         return r;
+    }
+
+    /**
+     * Seconds of talking in a stretch of (high-passed) audio: frames 6 dB above its quietest tenth, gaps up to 300 ms
+     * filled. 0 = steady background only, -1 = can't tell voice and background apart.
+     */
+    static double talkSeconds(byte[] pcm) {
+        float[] db = loudness(pcm);
+        int n = db.length;
+        if (n < 8) return -1;
+        float[] s = db.clone();
+        java.util.Arrays.sort(s);
+        float floor = s[n / 10], loud = s[n - 1 - n / 20];
+        if (n > 19) loud = Math.max(loud, s[n - 19] - 6);                 // one short remark in a long quiet stretch (as in WindowCutter)
+        if (loud - floor < 3) return 0;
+        if (loud - floor < 9) return -1;
+        float limit = Math.max(floor + 6, 24);                            // the mic's own hiss is at 9-13 dB, a quiet voice far away at 28
+        int count = 0, last = -1000;
+        for (int f = 0; f < n; f++) {
+            if (db[f] <= limit) continue;
+            int gap = f - last - 1;
+            count += 1 + (gap <= 18 ? gap : 0);
+            last = f;
+        }
+        return count * 0.016;
+    }
+
+    /** Loudness of every 16 ms frame in dB (int16 units: 90 = full scale). */
+    static float[] loudness(byte[] pcm) {
+        float[] db = new float[pcm.length / 512];
+        for (int f = 0; f < db.length; f++) {
+            double acc = 0;
+            for (int i = f * 512; i < f * 512 + 512; i += 2) {
+                double v = (short) ((pcm[i] & 0xff) | (pcm[i + 1] << 8));
+                acc += v * v;
+            }
+            db[f] = (float) (20 * Math.log10(Math.max(Math.sqrt(acc / 256), 1)));
+        }
+        return db;
+    }
+
+    /** Where to split a stretch in two: the quietest 160 ms of its middle half. @return byte offset */
+    static int quietMiddle(byte[] pcm) {
+        float[] db = loudness(pcm);
+        int best = db.length / 2;
+        double least = Double.MAX_VALUE;
+        for (int i = db.length / 4; i + 10 <= db.length * 3 / 4; i++) {
+            double sum = 0;
+            for (int k = 0; k < 10; k++) sum += db[i + k];
+            if (sum < least) { least = sum; best = i + 5; }
+        }
+        return best * 512;
     }
 
     /** Seconds of 16 ms frames louder than db (int16 units: 22 = -68 dBFS, just above the mic's own hiss). */

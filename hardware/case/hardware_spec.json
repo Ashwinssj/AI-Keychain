@@ -1,0 +1,1134 @@
+{
+ "units": "mm",
+ "frame": "Origin = perfboard FRONT face (OLED/button side) at the board's bottom-left corner when looking at the front with the buttons at the bottom. +X = right seen from the front (board spans X 0..board.x). +Y = up, from the button end (Y=0, the hand-cut edge) toward the OLED-header end. +Z = out of the front face toward the viewer. The board occupies Z = -t_pcb..0. Front parts have Z > 0. 'depth' on the back means positive distance BEHIND THE BOARD BACK FACE, i.e. Z = -(t_pcb + depth). photo_back.jpg is X-mirrored (photo-right = low X). Every X/Y of a soldered part is tied to the 2.54 mm hole grid: X = 3.7 + 2.54*col (col 0..16 from the low-X edge), Y = 0.9 + 2.54*row (row 0..19 from the button-end edge). So all X are effectively measured from the X=0 (USB-side) edge and all Y from the Y=0 (button-end) edge.",
+ "value_format": "every dimension is {v: value, u: +/- uncertainty, src: owner | datasheet | seller_page | photo_hole_count | photo_scaled | guess, note?: text}",
+ "board": {
+  "x": {
+   "v": 50.0,
+   "u": 0.5,
+   "src": "owner",
+   "note": "Owner measured with a scale and confirmed it as final (2x3 inch board cut down). The earlier photo hole-count estimate (48.1) is NOT to be used for the board outline."
+  },
+  "y": {
+   "v": 57.0,
+   "u": 0.5,
+   "src": "owner",
+   "note": "Owner measured with a scale and confirmed it as final. The earlier photo hole-count estimate (53.2) is NOT to be used for the board outline. Feature positions stay referenced from the X=0 and Y=0 edges as measured; the owner checklist still asks for a few edge-to-feature distances to confirm them."
+  },
+  "t_pcb": {
+   "v": 1.6,
+   "u": 0.2,
+   "src": "photo_scaled",
+   "note": "Edge photos 1.65 +/-0.15; equivalent Indian 2x3 inch phenolic zero PCBs are listed at 1.6. techiesms does not state it."
+  },
+  "hole_pitch": {
+   "v": 2.54,
+   "u": 0.02,
+   "src": "photo_hole_count",
+   "note": "Validated against XIAO pin rows, OLED header, OLED mounting-hole spacing and 6 mm switch bodies."
+  },
+  "hole_diameter": {
+   "v": 1.0,
+   "u": 0.1,
+   "src": "seller_page"
+  },
+  "hole_grid": {
+   "cols": 17,
+   "rows": 20,
+   "x_col0": {
+    "v": 3.7,
+    "u": 0.3,
+    "src": "photo_scaled",
+    "note": "X=0 edge to first hole column centre. Front photo 3.8, back photo 3.5."
+   },
+   "y_row0": {
+    "v": 0.9,
+    "u": 0.3,
+    "src": "photo_scaled",
+    "note": "Button-end (cut) edge to the last full hole row centre. Front photo 0.9, back photo 0.4..1.1."
+   },
+   "margin_x_max_side": {
+    "v": 3.7,
+    "u": 0.4,
+    "src": "photo_scaled"
+   },
+   "margin_y_max_side": {
+    "v": 4.0,
+    "u": 0.3,
+    "src": "photo_scaled",
+    "note": "OLED-end (factory) edge to top hole row centre."
+   },
+   "formula": "X = 3.7 + 2.54*col ; Y = 0.9 + 2.54*row"
+  },
+  "copper_side": "front only (square tinned pads ~1.9 mm on the OLED/button face); back face is bare phenolic. Solder joints of ALL through-hole parts, including the XIAO header, are on the front face.",
+  "outline_irregularities": [
+   "Plain rectangle, no notches. Three factory edges (both long sides and the OLED end); the two OLED-end corners are rounded about r 0.8.",
+   "Button-end edge (Y=0) is the owner's hand cut: runs tangent to the bottom pad row (~0.9 mm from hole centres), rough/scalloped, about 0.7 mm out of square across the width, sharp corners, bottom-left corner possibly chipped ~0.5 mm.",
+   "USB-C shell overhangs the X=0 edge by ~0.75 mm over Y ~34.5..43.5 (back side, depth 4.3..7.6).",
+   "Mic disc rim is flush with, or up to 0.8 mm beyond, the high-X edge over Y ~32..45 (back side).",
+   "Battery side-seam tips and one thin wire come within 0..2 mm of the X=0 edge on the back (Y ~8..27)."
+  ]
+ },
+ "front": {
+  "oled_module": {
+   "part": "1.3 in SH1106 128x64 I2C 4-pin module, PCB 35.4 x 33.5 x 1.2",
+   "x_min": {
+    "v": 7.6,
+    "u": 0.5,
+    "src": "photo_hole_count",
+    "note": "Datasheet outline placed on the header pins found in holes col 7..10, row 19 (header is centred on the PCB, 2.0 below its top edge). Direct photo read: 7.6."
+   },
+   "x_max": {
+    "v": 43.0,
+    "u": 0.5,
+    "src": "photo_hole_count",
+    "note": "Direct photo read 42.7."
+   },
+   "y_min": {
+    "v": 17.7,
+    "u": 0.7,
+    "src": "photo_hole_count",
+    "note": "Free (cantilevered) end; direct photo read 17.9. Module is rotated ~0.7 deg and its free end droops."
+   },
+   "y_max": {
+    "v": 51.2,
+    "u": 0.5,
+    "src": "photo_hole_count",
+    "note": "Direct photo read 51.1; i.e. ~2.0 below the top edge if the board is 53.2 long."
+   },
+   "pcb_w": {
+    "v": 35.4,
+    "u": 0.2,
+    "src": "datasheet"
+   },
+   "pcb_h": {
+    "v": 33.5,
+    "u": 0.2,
+    "src": "datasheet"
+   },
+   "pcb_t": {
+    "v": 1.2,
+    "u": 0.15,
+    "src": "datasheet"
+   },
+   "z_pcb_bottom": {
+    "v": 2.9,
+    "u": 0.35,
+    "src": "photo_scaled",
+    "note": "At the header end (0.5 solder gap + 2.5 header plastic). Falls to ~2.15 at the free end (Y~18): module tilts ~1.4 deg toward the board."
+   },
+   "z_pcb_top": {
+    "v": 4.1,
+    "u": 0.4,
+    "src": "photo_scaled",
+    "note": "Header end; ~3.35 at the free end."
+   },
+   "z_glass_top": {
+    "v": 5.6,
+    "u": 0.4,
+    "src": "photo_scaled",
+    "note": "Highest glass point (upper part, Y~45); ~5.25 at the lower part. Catalogue stack 0.5+2.5+1.2+1.5 = 5.7."
+   },
+   "z_pcb_bottom_free_end": {
+    "v": 2.15,
+    "u": 0.4,
+    "src": "photo_scaled"
+   },
+   "back_components_h": {
+    "v": 1.2,
+    "u": 0.3,
+    "src": "datasheet",
+    "note": "SMD parts and FPC tail under the module, inside the gap to the perfboard."
+   },
+   "mount_holes_unused": {
+    "d": {
+     "v": 3.0,
+     "u": 0.1,
+     "src": "datasheet"
+    },
+    "centres_xy": [
+     [
+      10.1,
+      48.7
+     ],
+     [
+      40.5,
+      48.7
+     ],
+     [
+      10.1,
+      20.2
+     ],
+     [
+      40.5,
+      20.2
+     ]
+    ],
+    "u": 0.6,
+    "src": "photo_hole_count",
+    "note": "Not used in the build. Only usable as loose locating features."
+   },
+   "fpc_notch": {
+    "x_min": {
+     "v": 18.3,
+     "u": 0.5,
+     "src": "datasheet"
+    },
+    "x_max": {
+     "v": 32.3,
+     "u": 0.5,
+     "src": "datasheet"
+    },
+    "y_min": {
+     "v": 17.7,
+     "u": 0.7,
+     "src": "photo_hole_count"
+    },
+    "y_max": {
+     "v": 21.7,
+     "u": 1.5,
+     "src": "datasheet",
+     "note": "Notch depth ~4.0 scaled from the drawing; photo shows only ~1.9 clear because the folded flex fills it. Flex bulges ~1 mm in front of the module PCB. No rib or clamp here."
+    }
+   },
+   "support": "Held only by its 4-pin header at the top; the lower end is a free cantilever. The case must not press on the glass."
+  },
+  "oled_glass": {
+   "x_min": {
+    "v": 8.0,
+    "u": 0.5,
+    "src": "photo_hole_count",
+    "note": "Datasheet glass outline (34.5 x 23.0, 0.45 inside the PCB sides, 5.25 below the PCB top) on the photo-located module. Direct photo read 8.1."
+   },
+   "x_max": {
+    "v": 42.5,
+    "u": 0.5,
+    "src": "photo_hole_count",
+    "note": "Direct photo read 42.0."
+   },
+   "y_min": {
+    "v": 22.9,
+    "u": 0.5,
+    "src": "photo_hole_count",
+    "note": "Direct photo read 22.95."
+   },
+   "y_max": {
+    "v": 45.9,
+    "u": 0.5,
+    "src": "photo_hole_count",
+    "note": "Direct photo read 45.7."
+   },
+   "w": {
+    "v": 34.5,
+    "u": 0.2,
+    "src": "datasheet"
+   },
+   "h": {
+    "v": 23.0,
+    "u": 0.2,
+    "src": "datasheet"
+   },
+   "t": {
+    "v": 1.6,
+    "u": 0.2,
+    "src": "datasheet",
+    "note": "1.4 glass + 0.2 polariser, on ~0.1-0.3 of tape."
+   },
+   "z_top": {
+    "v": 5.6,
+    "u": 0.4,
+    "src": "photo_scaled"
+   },
+   "dark_ledge_y_max": {
+    "v": 28.1,
+    "u": 0.6,
+    "src": "datasheet",
+    "note": "Y 22.9..28.1 is the non-lit driver/contact ledge (black tape, white label, 'C12'); keep it behind the bezel."
+   }
+  },
+  "oled_active": {
+   "x_c": {
+    "v": 25.3,
+    "u": 0.8,
+    "src": "photo_hole_count",
+    "note": "Datasheet: lit area centred on the PCB width / header. Header centre = midway between hole col 8 and 9. Not directly visible (display off in the photo)."
+   },
+   "y_c": {
+    "v": 36.5,
+    "u": 0.8,
+    "src": "photo_hole_count",
+    "note": "Datasheet: lit-area centre is 14.70 below the module PCB top edge (51.2). Glass-edge estimate from the photo: 36.2."
+   },
+   "w": {
+    "v": 29.42,
+    "u": 0.2,
+    "src": "datasheet"
+   },
+   "h": {
+    "v": 14.7,
+    "u": 0.2,
+    "src": "datasheet"
+   },
+   "x_min": {
+    "v": 10.6,
+    "u": 0.8,
+    "src": "photo_hole_count"
+   },
+   "x_max": {
+    "v": 40.0,
+    "u": 0.8,
+    "src": "photo_hole_count"
+   },
+   "y_min": {
+    "v": 29.1,
+    "u": 0.8,
+    "src": "photo_hole_count"
+   },
+   "y_max": {
+    "v": 43.8,
+    "u": 0.8,
+    "src": "photo_hole_count"
+   },
+   "recommended_window": {
+    "w": {
+     "v": 31.42,
+     "u": 0.2,
+     "src": "datasheet",
+     "note": "Panel maker's view area = lit area + 1.0 per side, same centre."
+    },
+    "h": {
+     "v": 16.7,
+     "u": 0.2,
+     "src": "datasheet"
+    },
+    "note": "Do not go tighter than lit area + 0.5 per side until the owner has measured the lit rectangle."
+   }
+  },
+  "oled_header": {
+   "pins": 4,
+   "pitch": 2.54,
+   "holes": "row 19, cols 7..10",
+   "pin_order_low_x_to_high_x": [
+    "GND",
+    "VCC",
+    "SCL",
+    "SDA"
+   ],
+   "x_min": {
+    "v": 21.48,
+    "u": 0.3,
+    "src": "photo_hole_count",
+    "note": "GND pin centre."
+   },
+   "x_max": {
+    "v": 29.1,
+    "u": 0.3,
+    "src": "photo_hole_count",
+    "note": "SDA pin centre."
+   },
+   "y": {
+    "v": 49.16,
+    "u": 0.3,
+    "src": "photo_hole_count"
+   },
+   "plastic_z_min": {
+    "v": 0.5,
+    "u": 0.3,
+    "src": "photo_scaled"
+   },
+   "plastic_z_max": {
+    "v": 3.0,
+    "u": 0.3,
+    "src": "photo_scaled",
+    "note": "2.5 mm berg-strip insulator lifted ~0.5 by the front-side solder joints."
+   },
+   "z_top_front": {
+    "v": 6.0,
+    "u": 0.4,
+    "src": "photo_scaled",
+    "note": "Pin stubs + solder on the OLED module's front face; ~0.4 proud of the glass. Tallest non-button front feature."
+   },
+   "back_protrusion_depth": {
+    "v": 3.9,
+    "u": 0.8,
+    "src": "photo_scaled",
+    "note": "Long pin ends stick out of the board BACK face with wires soldered on (11.5 mm pin: computed 3.9; photo says 'about 4-6')."
+   }
+  },
+  "buttons": [
+   {
+    "name": "left",
+    "pin": null,
+    "hole": "col 2, row 3",
+    "x": {
+     "v": 8.78,
+     "u": 0.4,
+     "src": "photo_hole_count"
+    },
+    "y": {
+     "v": 8.52,
+     "u": 0.4,
+     "src": "photo_hole_count"
+    },
+    "body": {
+     "v": 6.0,
+     "u": 0.2,
+     "src": "seller_page",
+     "note": "6 x 6 plastic base; metal cover up to 6.2. Legs exit the +/-X sides, kink span ~7.9; allow +/-4.0 in X."
+    },
+    "body_h": {
+     "v": 3.5,
+     "u": 0.2,
+     "src": "seller_page",
+     "note": "Catalogue seating plane to cover top."
+    },
+    "total_h": {
+     "v": 8.0,
+     "u": 0.2,
+     "src": "seller_page",
+     "note": "Catalogue seating plane to plunger tip (the '8' in 6x6x8)."
+    },
+    "plunger_d": {
+     "v": 3.5,
+     "u": 0.2,
+     "src": "seller_page",
+     "note": "Round, slightly tapered; photos read 3.2-3.4."
+    },
+    "seat_gap": {
+     "v": 0.4,
+     "u": 0.2,
+     "src": "photo_scaled",
+     "note": "Body sits proud of the board because the legs are bent to the grid and soldered on front pads."
+    },
+    "z_body_top": {
+     "v": 3.9,
+     "u": 0.3,
+     "src": "photo_scaled"
+    },
+    "z_tip": {
+     "v": 8.8,
+     "u": 0.6,
+     "src": "photo_scaled",
+     "note": "As built, above the board front face: 8.4 (catalogue + gap) .. 9.3 (edge photos). Owner must caliper."
+    },
+    "travel": {
+     "v": 0.25,
+     "u": 0.2,
+     "src": "datasheet"
+    },
+    "plunger_axis": "+Z"
+   },
+   {
+    "name": "mid",
+    "pin": null,
+    "hole": "col 8, row 3",
+    "x": {
+     "v": 24.02,
+     "u": 0.4,
+     "src": "photo_hole_count"
+    },
+    "y": {
+     "v": 8.52,
+     "u": 0.4,
+     "src": "photo_hole_count"
+    },
+    "body": {
+     "v": 6.0,
+     "u": 0.2,
+     "src": "seller_page",
+     "note": "6 x 6 plastic base; metal cover up to 6.2. Legs exit the +/-X sides, kink span ~7.9; allow +/-4.0 in X."
+    },
+    "body_h": {
+     "v": 3.5,
+     "u": 0.2,
+     "src": "seller_page",
+     "note": "Catalogue seating plane to cover top."
+    },
+    "total_h": {
+     "v": 8.0,
+     "u": 0.2,
+     "src": "seller_page",
+     "note": "Catalogue seating plane to plunger tip (the '8' in 6x6x8)."
+    },
+    "plunger_d": {
+     "v": 3.5,
+     "u": 0.2,
+     "src": "seller_page",
+     "note": "Round, slightly tapered; photos read 3.2-3.4."
+    },
+    "seat_gap": {
+     "v": 0.4,
+     "u": 0.2,
+     "src": "photo_scaled",
+     "note": "Body sits proud of the board because the legs are bent to the grid and soldered on front pads."
+    },
+    "z_body_top": {
+     "v": 3.9,
+     "u": 0.3,
+     "src": "photo_scaled"
+    },
+    "z_tip": {
+     "v": 8.8,
+     "u": 0.6,
+     "src": "photo_scaled",
+     "note": "As built, above the board front face: 8.4 (catalogue + gap) .. 9.3 (edge photos). Owner must caliper."
+    },
+    "travel": {
+     "v": 0.25,
+     "u": 0.2,
+     "src": "datasheet"
+    },
+    "plunger_axis": "+Z"
+   },
+   {
+    "name": "right",
+    "pin": null,
+    "hole": "col 14, row 3",
+    "x": {
+     "v": 39.26,
+     "u": 0.4,
+     "src": "photo_hole_count"
+    },
+    "y": {
+     "v": 8.52,
+     "u": 0.4,
+     "src": "photo_hole_count"
+    },
+    "body": {
+     "v": 6.0,
+     "u": 0.2,
+     "src": "seller_page",
+     "note": "6 x 6 plastic base; metal cover up to 6.2. Legs exit the +/-X sides, kink span ~7.9; allow +/-4.0 in X."
+    },
+    "body_h": {
+     "v": 3.5,
+     "u": 0.2,
+     "src": "seller_page",
+     "note": "Catalogue seating plane to cover top."
+    },
+    "total_h": {
+     "v": 8.0,
+     "u": 0.2,
+     "src": "seller_page",
+     "note": "Catalogue seating plane to plunger tip (the '8' in 6x6x8)."
+    },
+    "plunger_d": {
+     "v": 3.5,
+     "u": 0.2,
+     "src": "seller_page",
+     "note": "Round, slightly tapered; photos read 3.2-3.4."
+    },
+    "seat_gap": {
+     "v": 0.4,
+     "u": 0.2,
+     "src": "photo_scaled",
+     "note": "Body sits proud of the board because the legs are bent to the grid and soldered on front pads."
+    },
+    "z_body_top": {
+     "v": 3.9,
+     "u": 0.3,
+     "src": "photo_scaled"
+    },
+    "z_tip": {
+     "v": 8.8,
+     "u": 0.6,
+     "src": "photo_scaled",
+     "note": "As built, above the board front face: 8.4 (catalogue + gap) .. 9.3 (edge photos). Owner must caliper."
+    },
+    "travel": {
+     "v": 0.25,
+     "u": 0.2,
+     "src": "datasheet"
+    },
+    "plunger_axis": "+Z"
+   }
+  ],
+  "button_pin_note": "README wiring: Talk=D6, Save=D7, Next=D10, other leg to GND. Which physical switch goes to which pin is NOT provable from the photos (thin enamelled wires cannot be traced), so pin is null. Left-to-right D6/D7/D10 is likely but unverified; it does not matter mechanically because all three are identical and their function changes per screen.",
+  "button_centre_spacing": {
+   "v": 15.24,
+   "u": 0.1,
+   "src": "photo_hole_count",
+   "note": "6 hole pitches."
+  },
+  "tallest_other_front_z": {
+   "v": 6.0,
+   "u": 0.4,
+   "src": "photo_scaled",
+   "note": "OLED header pin stubs at X 20..30.5, Y 47.5..51. Next: glass top 5.6, switch bodies 3.9."
+  },
+  "front_solder_joints": {
+   "z_max": {
+    "v": 1.5,
+    "u": 0.5,
+    "src": "guess",
+    "note": "Joints / pin ends on the pad side. XIAO header joints: rows 12 and 18 (Y 31.4 and 46.6), cols 0..6 (X 3.7..18.9), visible outside the OLED at cols 0-1. Mic wire joints near col 16 (X 44.3) rows 13 and 16 (Y 33.9, 41.5). Switch leg joints at X = button x +/-2.54, Y 6.0 and 11.1."
+   }
+  }
+ },
+ "back": {
+  "xiao": {
+   "part": "Seeed Studio XIAO ESP32C3, PCB 21.0 x 17.8 x 1.2, component side facing away from the perfboard (-Z), long axis along X, USB-C toward -X",
+   "holes": "7+7 header pins in cols 0..6, rows 12 (5V,GND,3V3,D10,D9,D8,D7 from the USB end) and 18 (D0..D6 from the USB end)",
+   "x_min": {
+    "v": 0.8,
+    "u": 0.4,
+    "src": "photo_hole_count",
+    "note": "First pin (col 0, X 3.7) minus 2.88 (datasheet). The XIAO PCB does NOT overhang the board."
+   },
+   "x_max": {
+    "v": 21.8,
+    "u": 0.4,
+    "src": "photo_hole_count"
+   },
+   "y_min": {
+    "v": 30.1,
+    "u": 0.4,
+    "src": "photo_hole_count",
+    "note": "Row 12 (31.38) minus 1.27."
+   },
+   "y_max": {
+    "v": 47.9,
+    "u": 0.4,
+    "src": "photo_hole_count",
+    "note": "Row 18 (46.62) plus 1.27."
+   },
+   "pcb_l": {
+    "v": 21.0,
+    "u": 0.2,
+    "src": "datasheet"
+   },
+   "pcb_w": {
+    "v": 17.8,
+    "u": 0.2,
+    "src": "datasheet"
+   },
+   "pcb_t": {
+    "v": 1.2,
+    "u": 0.1,
+    "src": "photo_scaled",
+    "note": "Not in any Seeed document; community caliper readings 1.17-1.27, edge photo ~1.1."
+   },
+   "depth_pcb_near": {
+    "v": 3.05,
+    "u": 0.35,
+    "src": "photo_scaled",
+    "note": "XIAO underside: 2.5 header plastic + ~0.5 gap."
+   },
+   "depth_pcb_far": {
+    "v": 4.25,
+    "u": 0.4,
+    "src": "photo_scaled",
+    "note": "XIAO component (outer) face. Catalogue 0.5+2.5+1.2 = 4.2, photo 4.15."
+   },
+   "depth_usb_shell_top": {
+    "v": 7.6,
+    "u": 0.4,
+    "src": "photo_scaled",
+    "note": "4.25 + 3.26 = 7.5; photo 7.7."
+   },
+   "depth_shield_and_tape": {
+    "v": 7.0,
+    "u": 1.0,
+    "src": "guess",
+    "note": "Shield can (~2 high, unverified) under a wad of tissue/tape."
+   },
+   "depth_max": {
+    "v": 9.3,
+    "u": 0.6,
+    "src": "photo_scaled",
+    "note": "Header pin tips: the long 6 mm pin ends stick ~5.1 above the XIAO face on BOTH rows (Y 31.4 and 46.6, X 3.7..18.9) with hook-up wires soldered to the tips. Catalogue 0.5+2.5+6.0 = 9.0. Drops to ~7.6 (USB shell) if the owner trims the pins."
+   }
+  },
+  "usb_c": {
+   "edge": "x_min",
+   "faces": "-X (left side of the device seen from the front)",
+   "y_c": {
+    "v": 39.0,
+    "u": 0.5,
+    "src": "photo_hole_count",
+    "note": "XIAO centreline = midway between pin rows 12 and 18 (hole row 15). If the board really is 53.2 long this is 14.2 below the OLED-end edge. (The edge-photo figure 41.2 was scaled on a 57 mm board and is superseded.)"
+   },
+   "depth_c": {
+    "v": 6.0,
+    "u": 0.4,
+    "src": "photo_scaled",
+    "note": "Centre of the mouth behind the board back face: catalogue 4.2 + 1.63 = 5.85, photo 6.1. Z = -(t_pcb + depth_c) = about -7.6."
+   },
+   "z_c": {
+    "v": -7.6,
+    "u": 0.5,
+    "src": "photo_scaled"
+   },
+   "shell_w": {
+    "v": 8.94,
+    "u": 0.15,
+    "src": "datasheet",
+    "note": "Outer shell, long axis along Y. Standard 16-pin USB-C receptacle (generic equivalent of Seeed's part)."
+   },
+   "shell_h": {
+    "v": 3.26,
+    "u": 0.1,
+    "src": "datasheet",
+    "note": "Along Z."
+   },
+   "shell_len": {
+    "v": 7.35,
+    "u": 0.2,
+    "src": "datasheet"
+   },
+   "overhang_beyond_board": {
+    "v": 0.75,
+    "u": 0.6,
+    "src": "photo_hole_count",
+    "note": "Shell mouth past the X=0 board edge: first pin to shell tip = 2.88 + 1.52 = 4.4 (datasheet) minus hole margin 3.7 (3.4..3.9). Mouth is at X = -0.75."
+   },
+   "x_mouth": {
+    "v": -0.75,
+    "u": 0.6,
+    "src": "photo_hole_count"
+   },
+   "plug_overmold_clearance": {
+    "w": {
+     "v": 12.35,
+     "u": 0.3,
+     "src": "guess",
+     "note": "USB-C cable overmold max per the USB spec, from memory."
+    },
+    "h": {
+     "v": 6.5,
+     "u": 0.3,
+     "src": "guess"
+    },
+    "note": "The mouth is at most ~0.75 outside the board edge, so any case wall plus the 1 mm buffer will be thicker than the overhang: the wall opening must admit the cable overmold (>= 13 x 7, centred on y_c / z_c) or the plug will not seat."
+   }
+  },
+  "boot_button": {
+   "x": {
+    "v": 20.2,
+    "u": 0.5,
+    "src": "photo_scaled",
+    "note": "Catalogue: 19.5 from the XIAO USB-end edge (0.8) = 20.3; photo read 20.0."
+   },
+   "y": {
+    "v": 43.5,
+    "u": 0.5,
+    "src": "photo_scaled",
+    "note": "XIAO centreline + 4.5 (catalogue); photo read 43.7. This is the button on the OLED-end side; silk 'B' read next to it (blurred)."
+   },
+   "depth_top": {
+    "v": 5.8,
+    "u": 0.7,
+    "src": "guess",
+    "note": "4.25 XIAO face + 1.5 switch (catalogue variants 1.5 or 1.7). Hidden in both edge photos."
+   },
+   "body": {
+    "v": 3.0,
+    "u": 0.2,
+    "src": "seller_page",
+    "note": "3.0 (along Y) x 2.5 SMD tact switch."
+   },
+   "actuator_d": {
+    "v": 1.6,
+    "u": 0.3,
+    "src": "photo_scaled"
+   },
+   "travel": {
+    "v": 0.2,
+    "u": 0.1,
+    "src": "guess"
+   },
+   "press_direction": "+Z (pushed from the back cover toward the board)",
+   "access_note": "Top is ~3.5 below the header pin tips and ~1.8 below the USB shell top. Nearest header pin (D6, col 6 row 18 = X 18.9, Y 46.6) is ~3.4 from the button centre; a thin wire loops within ~1 mm and the U.FL plug/coax is 2-3 mm away on the -Y side. Use a slim guided plunger (tip <= 2.5) with a hard stop; the switch only travels ~0.2."
+  },
+  "reset_button": {
+   "x": {
+    "v": 20.2,
+    "u": 0.5,
+    "src": "photo_scaled"
+   },
+   "y": {
+    "v": 34.5,
+    "u": 0.5,
+    "src": "photo_scaled",
+    "note": "XIAO centreline - 4.5; photo read 34.7. Silk 'R'."
+   },
+   "depth_top": {
+    "v": 5.8,
+    "u": 0.7,
+    "src": "guess"
+   },
+   "access_note": "Pinhole only."
+  },
+  "charge_led": {
+   "x": {
+    "v": 1.4,
+    "u": 0.6,
+    "src": "photo_scaled",
+    "note": "Catalogue 0.55 from the XIAO USB-end edge; photo 1.4."
+   },
+   "y": {
+    "v": 33.4,
+    "u": 0.6,
+    "src": "photo_scaled",
+    "note": "Beside the USB shell on the low-Y side; photo 33.7."
+   },
+   "depth": {
+    "v": 4.65,
+    "u": 0.5,
+    "src": "photo_scaled"
+   },
+   "note": "Red 0402, emits toward -Z (back), lit only when USB power is present. Optional light pipe / thin-wall window."
+  },
+  "ufl_connector": {
+   "x": {
+    "v": 19.5,
+    "u": 1.5,
+    "src": "photo_scaled",
+    "note": "Catalogue ~20.2, photo read ~17.9."
+   },
+   "y": {
+    "v": 39.0,
+    "u": 0.6,
+    "src": "photo_scaled"
+   },
+   "depth_mated": {
+    "v": 6.75,
+    "u": 0.4,
+    "src": "datasheet",
+    "note": "XIAO face 4.25 + Hirose U.FL mated height 2.5 max."
+   },
+   "note": "Coax leaves toward +X."
+  },
+  "mic": {
+   "part": "round INMP441 breakout, not in the hole grid, hangs on soldered wires; labelled face with the sound-port hole faces the BACK (-Z), metal can faces the perfboard",
+   "x_c": {
+    "v": 41.8,
+    "u": 0.8,
+    "src": "photo_scaled",
+    "note": "Centre near hole col 15, row 14.8."
+   },
+   "y_c": {
+    "v": 38.5,
+    "u": 0.7,
+    "src": "photo_scaled"
+   },
+   "d": {
+    "v": 14.0,
+    "u": 0.3,
+    "src": "seller_page",
+    "note": "Third-party dimension drawings say 14.0; the back photo scales to 13.0-13.4. Design clearance for 14."
+   },
+   "port_x": {
+    "v": 41.7,
+    "u": 0.8,
+    "src": "photo_scaled",
+    "note": "Port hole (~0.9 dia) is within ~0.3 of the disc centre."
+   },
+   "port_y": {
+    "v": 38.5,
+    "u": 0.8,
+    "src": "photo_scaled"
+   },
+   "port_faces": "-Z (back cover needs a sound hole here, with a short sealed/unobstructed path)",
+   "depth_max": {
+    "v": 3.5,
+    "u": 1.0,
+    "src": "guess",
+    "note": "Not visible edge-on. >= 2.2 (1.0 can + 1.2 PCB) if flat on the board, plus wire loops/solder on the outer face."
+   },
+   "depth_port_face": {
+    "v": 3.0,
+    "u": 1.0,
+    "src": "guess"
+   },
+   "rim_x_max": {
+    "v": 48.8,
+    "u": 0.9,
+    "src": "photo_scaled",
+    "note": "Photo: rim flush with, or up to 0.8 beyond, the high-X board edge (48.1 by hole count)."
+   }
+  },
+  "battery": {
+   "part": "502035-type LiPo, owner-measured 4 mm thick x 20 mm wide, about 35 long (+PCM), long axis along X, PCM/lead end at high X",
+   "x_min": {
+    "v": 4.0,
+    "u": 0.8,
+    "src": "photo_scaled",
+    "note": "Cell body end; folded seam tips reach X ~1.6."
+   },
+   "x_max": {
+    "v": 39.2,
+    "u": 0.7,
+    "src": "photo_scaled",
+    "note": "Kapton-wrapped PCM end. Leads leave at the high-X, low-Y corner (~X 39, Y 8.6)."
+   },
+   "y_min": {
+    "v": 7.9,
+    "u": 0.7,
+    "src": "photo_scaled"
+   },
+   "y_max": {
+    "v": 27.8,
+    "u": 0.7,
+    "src": "photo_scaled",
+    "note": "~2.3 gap to the XIAO; thick leads run through that gap."
+   },
+   "length": {
+    "v": 35.2,
+    "u": 1.0,
+    "src": "photo_scaled",
+    "note": "Seller/datasheet 35 +/-1."
+   },
+   "width": {
+    "v": 20.0,
+    "u": 0.5,
+    "src": "owner",
+    "note": "Owner: about 20 mm; matches the catalogue."
+   },
+   "thickness": {
+    "v": 4.0,
+    "u": 0.3,
+    "src": "owner",
+    "note": "Owner measured 4 mm (overrides the 5.0 implied by the 502035 size code). Can swell ~0.8 over life."
+   },
+   "gap_to_board": {
+    "v": 2.3,
+    "u": 0.4,
+    "src": "photo_scaled",
+    "note": "~1.6 white foam tape pad plus wires; cell is not quite parallel to the board (~1 mm over its length)."
+   },
+   "depth_max": {
+    "v": 7.2,
+    "u": 0.5,
+    "src": "photo_scaled",
+    "note": "Bare pouch outer face, as photographed (catalogue 1.6 foam + 5.0 = 6.6). Antenna/coax on top: see antenna_and_coax.depth_max. NOTE: the owner later measured the cell as 4 mm thick, so the true outer face may be ~1 mm shallower (about 6.2); keep 7.2 as the conservative envelope so the cell is never squeezed."
+   }
+  },
+  "antenna_and_coax": {
+   "part": "Seeed FPC Antenna A-01 (catalogue 40 x 20 x 0.2, 80 mm of 1.13 mm coax, IPEX1), stuck on the battery's outer face",
+   "fpc_x_min": {
+    "v": 10.5,
+    "u": 0.8,
+    "src": "photo_scaled"
+   },
+   "fpc_x_max": {
+    "v": 30.0,
+    "u": 0.6,
+    "src": "photo_scaled"
+   },
+   "fpc_y_min": {
+    "v": 11.0,
+    "u": 0.8,
+    "src": "photo_scaled"
+   },
+   "fpc_y_max": {
+    "v": 25.9,
+    "u": 0.7,
+    "src": "photo_scaled",
+    "note": "Only ~19.5 x 15 is visible against the 40 x 20 catalogue size and the logo is cut off: it has been trimmed or folded. Lies entirely on the battery."
+   },
+   "fpc_t": {
+    "v": 0.2,
+    "u": 0.05,
+    "src": "datasheet"
+   },
+   "feed_solder_x": {
+    "v": 18.8,
+    "u": 0.8,
+    "src": "photo_scaled"
+   },
+   "feed_solder_y": {
+    "v": 19.3,
+    "u": 1.0,
+    "src": "photo_scaled"
+   },
+   "feed_solder_h": {
+    "v": 1.2,
+    "u": 0.5,
+    "src": "guess",
+    "note": "Two solder blobs + coax end on the battery face."
+   },
+   "coax_d": {
+    "v": 1.13,
+    "u": 0.05,
+    "src": "datasheet"
+   },
+   "coax_loop_x_max": {
+    "v": 45.5,
+    "u": 0.8,
+    "src": "photo_scaled",
+    "note": "Loose loop: U.FL -> past the mic's lower rim -> down the strip between the battery PCM end and the high-X edge -> along Y 4..7.5 below the battery -> over the battery to the feed. Stays 2-3.5 inside the high-X edge."
+   },
+   "coax_loop_y_min": {
+    "v": 4.1,
+    "u": 0.6,
+    "src": "photo_scaled"
+   },
+   "depth_max": {
+    "v": 8.5,
+    "u": 0.6,
+    "src": "photo_scaled",
+    "note": "Battery face 7.2 + FPC 0.2 + coax 1.13 as photographed; flexible, can be dressed flatter."
+   }
+  },
+  "other_back_features": {
+   "oled_header_pins": {
+    "x_min": {
+     "v": 21.48,
+     "u": 0.3,
+     "src": "photo_hole_count"
+    },
+    "x_max": {
+     "v": 29.1,
+     "u": 0.3,
+     "src": "photo_hole_count"
+    },
+    "y": {
+     "v": 49.16,
+     "u": 0.3,
+     "src": "photo_hole_count"
+    },
+    "depth": {
+     "v": 3.9,
+     "u": 0.8,
+     "src": "photo_scaled"
+    }
+   },
+   "splice_tape_blob": {
+    "x_min": {
+     "v": 28.1,
+     "u": 0.7,
+     "src": "photo_scaled"
+    },
+    "x_max": {
+     "v": 35.0,
+     "u": 0.7,
+     "src": "photo_scaled"
+    },
+    "y_min": {
+     "v": 29.9,
+     "u": 0.7,
+     "src": "photo_scaled"
+    },
+    "y_max": {
+     "v": 33.1,
+     "u": 0.7,
+     "src": "photo_scaled"
+    },
+    "depth": {
+     "v": 3.5,
+     "u": 1.5,
+     "src": "guess"
+    }
+   },
+   "switch_leg_joints": {
+    "y": {
+     "v": 6.0,
+     "u": 0.5,
+     "src": "photo_scaled",
+     "note": "Hole row 2; the other leg row (row 4, Y 11.1) is under the battery."
+    },
+    "depth": {
+     "v": 1.5,
+     "u": 0.5,
+     "src": "guess"
+    }
+   }
+  },
+  "keepouts_near_edges": [
+   "X=0 edge, Y 30..48: XIAO PCB end is 0.8 inside the edge; USB-C shell mouth is ~0.75 OUTSIDE it (Y 34.5..43.5, depth 4.3..7.6); charge LED at (1.4, 33.4).",
+   "X=0 edge, Y 16.5..25.5: a thin hook-up wire bows to within 0..1.5 of the edge. Y ~8 and ~26: battery seam tips at X ~1.6..2.8.",
+   "High-X edge, Y 32..45: mic disc rim flush with or up to 0.8 beyond the edge. No ledge or tight wall there.",
+   "High-X edge, Y 4..31: coax loop is 2..3.5 inside the edge (loose).",
+   "Y=0 (button-end) edge: nothing on the back within ~4 (coax at Y~4, switch joints at Y~6); hole rows 0 and 1 are empty on the back. The front has pads right up to the edge.",
+   "OLED-end edge: nothing within ~3.5 on the back (OLED header pins at Y 49.2, XIAO to Y 47.9).",
+   "Usable ~2 mm support ledge on the BACK face: whole button-end edge; whole OLED-end edge; high-X edge for Y 0..31 and Y 46..top; X=0 edge only for Y 0..7 and Y 48..top."
+  ],
+  "depth_max_overall": {
+   "v": 9.3,
+   "u": 0.6,
+   "src": "photo_scaled",
+   "note": "XIAO header pin tips (with soldered wires). Allow >= 10.5 of cavity behind the board back face at the XIAO pin rows and >= 9.5 over the battery (antenna, coax, swelling)."
+  }
+ },
+ "stack_check": {
+  "front_max_z": {
+   "v": 8.8,
+   "u": 0.6,
+   "src": "photo_scaled",
+   "note": "Switch plunger tips. Catalogue 8.0 + ~0.4 seating gap = 8.4; edge photos 8.5 (direct) to 9.3 (perspective-corrected)."
+  },
+  "board": {
+   "v": 1.6,
+   "u": 0.2,
+   "src": "photo_scaled"
+  },
+  "back_max_depth": {
+   "v": 9.3,
+   "u": 0.6,
+   "src": "photo_scaled"
+  },
+  "total": {
+   "v": 19.7,
+   "u": 1.0,
+   "src": "photo_scaled",
+   "note": "Plunger tips to XIAO header pin tips. Catalogue sum 8.4 + 1.6 + 9.0 = 19.0; photo sum 9.3 + 1.65 + 9.3 = 20.25."
+  },
+  "owner_total": {
+   "v": 20.0,
+   "u": 1.5,
+   "src": "owner",
+   "note": "Owner's rough 'about 20 mm' is consistent and most plausibly means plunger tips to the deepest back point (XIAO pin tips / coax on the battery)."
+  },
+  "total_without_plungers": {
+   "v": 16.9,
+   "u": 0.9,
+   "src": "photo_scaled",
+   "note": "OLED header stubs (6.0) + board + 9.3; 16.5 from the glass top."
+  }
+ },
+ "conflicts": [
+  "Board size: RESOLVED by the owner: 57 x 50 mm, measured with a scale, final. Do not build or mention a photo-size variant.",
+  "Switch height: seller drawing 8.0 total (3.5 body + 4.5 plunger) vs edge photos 8.5..9.3 to the tip above the board. Catalogue kept for the part; as-built tip Z given as 8.8 +/-0.6.",
+  "USB-C centre Y: 38.9/39.0 (hole grid) vs 41.2 (edge photo scaled on 57 mm) vs ~45 (rough). Hole grid used.",
+  "USB overhang: 0.9 (back report) vs 1.5-2 (rough research). 0.75 +/-0.6 from datasheet + hole margin.",
+  "Hole-grid offsets: front report X0 3.8 / Y0 0.9, back report 3.5 / 0.8. Unified to 3.7 / 0.9; back-report coordinates shifted +0.2 in X, +0.1 in Y.",
+  "Mic diameter: 14.0 nominal vs 13.0-13.4 scaled. Nominal kept.",
+  "Battery length: 35 nominal vs 37-39 (small-parts estimate) vs 35.2 (back report with parallax correction). 35.2 used."
+ ],
+ "sources": [
+  "https://files.seeedstudio.com/wiki/XIAO/Seeed-Studio-XIAO-Series-Package-and-PCB-Design.pdf",
+  "https://www.seeedstudio.com/Seeed-XIAO-ESP32C3-p-5431.html",
+  "https://files.seeedstudio.com/Bazaar/product_pdf/113991054.pdf",
+  "https://media-cdn.seeedstudio.com/media/catalog/product/6/-/6-113991054-seeed-studio-xiao-esp32c3-size_1.jpg",
+  "https://files.seeedstudio.com/wiki/XIAO_WiFi/Resources/XIAO_ESP32C3_v1.3_SCH_260116.pdf",
+  "https://kapycad.com/en/academy/standards/esp32-and-microcontrollers",
+  "https://www.printables.com/model/562613-seeed-studio-xiao-esp32c3/comments",
+  "https://lcsc.com/product-detail/C165948.html",
+  "https://lcsc.com/product-detail/Tactile-Switches_DEALON-TD-1183SN-1-5H-250_C2905193.html",
+  "https://docs.rs-online.com/b453/0900766b80179cfb.pdf",
+  "https://files.seeedstudio.com/318020748/Res/318020748_M01-0601770R0A_Datasheet.pdf",
+  "https://techiesms.com/product/1-3-inch-oled-display-i2c-sh1106-white/",
+  "https://cdn.shopify.com/s/files/1/0264/7629/files/DM-OLED13-637_Datasheet.pdf",
+  "https://www.pololu.com/file/0J1814/graphical-oled-display-128x64-1.3-white-spi-dimensions.pdf",
+  "https://mpython-docs-en.readthedocs.io/en/latest/_downloads/c0fb8fe662cb76be32369a491d7cc03a/1.30-SPEC%20QG-2864KSWLG01%20VER%20A.pdf",
+  "https://www.open-electronics.org/?p=46708",
+  "https://microcontroller-course.web.cern.ch/Project_Material/resources/INMP441.pdf",
+  "https://techiesms.com/wp-content/uploads/2023/07/INMP441-MEMS-High-Precision-Omnidirectional-Microphone-Module-I2S-1.jpg",
+  "https://techiesms.com/product/600mah-3-7v-li-po-battery-2/",
+  "https://www.lipoly-battery.com/wp-content/uploads/2019/05/LP502035_3.7V_300mAh.pdf",
+  "https://www.jauch.com/downloadfile/5c8fa8421814625c73ecb3a6beacac920/white_paper_guide_to_the_design_of_lipo_batteries_02-2019_en.pdf",
+  "https://techiesms.com/product/tactile-pushbutton-switch-6x6x8mm-pack/",
+  "https://techiesms.com/wp-content/uploads/2026/06/Push-Button-2D-model.png",
+  "https://raw.githubusercontent.com/watterott/StarterKit-Arduino/master/datasheets/DTS61.pdf",
+  "https://techiesms.com/product/2x3-inch-zero-pcb-board/",
+  "https://www.electroncomponents.com/PCB-Universal-Board-2x3-perforated",
+  "https://techiesms.com/product/1x40-pin-2-54mm-pitch-male-berg-strip/",
+  "https://a.pololu-files.com/picture/0J4234.1200.jpg",
+  "photo: /home/karan/ardino/hardware/case/reference/photo_front.jpg",
+  "photo: /home/karan/ardino/hardware/case/reference/photo_back.jpg",
+  "photo: /home/karan/ardino/hardware/case/reference/photo_bottom_edge.jpg",
+  "photo: /home/karan/ardino/hardware/case/reference/photo_usb_side_edge.jpg",
+  "doc: /home/karan/ardino/README.md (wiring table, '4. Buttons', 'Power: BOOT button...')"
+ ]
+}

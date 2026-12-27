@@ -14,24 +14,38 @@ const S = {
   lastFrameAt: 0,
 };
 
+/* Right after an update an older page may still come out of the browser's cache: it can't start with this script. Load it again. */
+addEventListener("error", () => {
+  const n = +sessionStorage.getItem("again") || 0;
+  if (S.started || n >= 5) return;
+  sessionStorage.setItem("again", n + 1);
+  setTimeout(() => location.reload(), 1000 * 2 ** n);
+});
+
 const MOODS = ["Neutral", "Happy", "Curious", "Annoyed", "Sad", "Sleepy"];
 const SCREEN_HINTS = {
   BOOT: "Keychain is starting up…",
   CHOICE: "D7 = call · D6 = next match · D10 = cancel",
   MUSIC: "D6 = previous · D7 = play/pause · D10 = next · hold D10 = status card (switch mode there)",
   HOME: "D6 = record a meeting · D7 = AI chat · D10 = status · hold D10 = next mood",
-  INFO: "Any button goes back to the eyes",
+  INFO: "D6 = AI assistant / music · D7 = switch Wi-Fi · D10 = clock",
+  CLOCK: "Any button goes back to the eyes",
   REC: "Recording the meeting · D6 = pause/resume · hold D6 = finish · hold D10 3 s = discard",
   THINKING: "The AI is working… D10 = cancel",
   REPLY: "Notes saved · D10 = next page · hold D10 = close · D6 = new meeting",
   CHAT: "Hold D7 and speak · D10 = scroll · D6 = new topic · hold D10 = exit",
   CHAT_REC: "Speak now — release D7 to send",
+  CLAUDE: "D7 = open · D6 = previous · D10 = next · hold D10 = eyes",
+  CLAUDE_ONE: "Hold D7 and speak · D6 = last answer again · hold D6 = stop · D10 = back",
+  CLAUDE_REC: "Speak now — release D7 to see your words",
+  CLAUDE_ASK: "On the keychain itself: D7 = next page, at the end send · D10 = don't send",
   ERROR: "Any button continues",
   SLEEP: "Any button wakes the keychain",
 };
 const SCREEN_NAMES = {
-  BOOT: "Booting", CHOICE: "Confirm call", MUSIC: "Music", HOME: "Home · eyes", INFO: "Status card", REC: "Recording meeting", THINKING: "Thinking",
-  REPLY: "Notes summary", CHAT: "AI Chat", CHAT_REC: "Chat · talking", ERROR: "Message", SLEEP: "Sleeping",
+  BOOT: "Booting", CHOICE: "Confirm call", MUSIC: "Music", HOME: "Home · eyes", INFO: "Status card", CLOCK: "Clock", REC: "Recording meeting", THINKING: "Thinking",
+  REPLY: "Notes summary", CHAT: "AI Chat", CHAT_REC: "Chat · talking", CLAUDE: "Claude sessions", CLAUDE_ONE: "Claude session",
+  CLAUDE_REC: "Claude · talking", CLAUDE_ASK: "Send to Claude?", ERROR: "Message", SLEEP: "Sleeping",
 };
 
 /* ------------------------------------------------------------------ helpers */
@@ -49,6 +63,9 @@ async function api(path, opts = {}) {
   return data;
 }
 
+/* The server did not answer: what was asked for is loaded when it is there (see "hello"). */
+const missed = () => { S.missed = true; return null; };
+
 let toastTimer;
 function toast(msg, bad = false) {
   const t = $("#toast");
@@ -62,8 +79,15 @@ function toast(msg, bad = false) {
 const NATIVE = typeof window.AndroidBridge !== "undefined";   // running inside the Android app
 function copyText(text, okMsg = "Copied") {
   if (NATIVE) { AndroidBridge.copy(text); toast(okMsg); return; }
-  if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast(okMsg), () => toast(text));
-  else toast(text);
+  const byHand = () => {                                     // browsers offer the clipboard only on https pages and on localhost
+    const t = document.createElement("textarea");
+    t.value = text; t.style.cssText = "position:fixed;top:0;left:0;opacity:0";
+    document.body.append(t); t.select();
+    const ok = document.execCommand("copy");
+    t.remove();
+    toast(ok ? okMsg : "Could not copy. Use Export instead.", !ok);
+  };
+  if (navigator.clipboard) navigator.clipboard.writeText(text).then(() => toast(okMsg), byHand); else byHand();
 }
 
 function fmtUptime(s) {
@@ -87,6 +111,7 @@ function showView(name) {
   $$(".tabbar button").forEach((b) => b.classList.toggle("on", b.dataset.view === name));
   if (name === "notes") loadNotes();
   if (name === "chat") loadChat(true);
+  if (name === "claude") loadClaude();
   if (name === "diag") { loadDiag(); renderLog(); }
   if (name === "settings" || name === "diag") loadSettings();
   history.replaceState(null, "", `#${name}`);
@@ -142,10 +167,20 @@ function handle(m) {
       S.events = m.events || [];
       S.music = m.music || null; S.musicAt = Date.now();
       S.phone = m.phone || null; renderPhone();
+      S.stops = m.stops || null; renderStops();
       S.micTest = m.mic_test || {}; renderMicTest();
+      setMeetings(m.meetings || []);
       setAiName(m.ai_name);
       renderDevice(); renderPipeline(); renderMic(); renderLog(); renderMusic();
       $("#about").textContent = `Server v${m.server.version} · model ${m.server.model}`;
+      if (S.welcomed || S.missed) {                          // connected again, or opened before the server was there: catch up
+        if (isView("notes")) loadNotes();
+        if (isView("chat")) loadChat();
+        if (S.missed && isView("diag")) loadDiag();
+        if (S.missed && (isView("settings") || isView("diag"))) loadSettings();
+      }
+      S.welcomed = true; S.missed = false;
+      loadClaude();
       break;
     case "device": S.device = m.device; S.deviceAt = Date.now(); renderDevice(); break;
     case "pipeline": S.pipeline = m.pipeline; renderPipeline(); break;
@@ -154,6 +189,7 @@ function handle(m) {
     case "fb": drawFrame(m.d); break;
     case "last_note": S.lastNote = m.note; renderPipeline(); renderPendingNote(); break;
     case "notes_updated": if (isView("notes")) loadNotes(); break;
+    case "meetings": setMeetings(m.meetings); break;
     case "chat_updated": if (isView("chat")) loadChat(); break;
     case "log":
       S.events.push(m); if (S.events.length > 400) S.events.shift();
@@ -165,6 +201,7 @@ function handle(m) {
     case "phone": S.phone = m.phone; renderPhone(); break;
     case "mic_test": onMicTest(m); break;
     case "ai_name": setAiName(m.name); break;
+    case "claude": loadClaude(); break;
     case "kc_mode": if (S.music) S.music.mode = m.mode; renderMusic(); break;
     case "toast": toast(m.msg); break;
   }
@@ -201,6 +238,7 @@ function updateOverlay() {
   else if (!S.device.connected && S.device.off) text = "Keychain is switched off — hold its BOOT button for 1 s";
   else if (!S.device.connected) text = "Keychain offline — power it on near this phone";
   else if (!$("#mirrorToggle").checked) text = "Live mirror is off";
+  else if (String(S.device.screen).startsWith("CLAUDE")) text = "What you do with Claude is not shown here";
   else if (!fresh) text = "Waiting for the screen…";
   ov.classList.toggle("hide", !text);
   if (text) $("#oledOverlayText").textContent = text;
@@ -223,17 +261,17 @@ function renderDevice() {
   $$("#moods button").forEach((b) => b.classList.toggle("on", Number(b.dataset.mood) === d.mood));
   const bat = d.bat == null || d.bat < 0
     ? "not wired"
-    : `<span class="batt"><i style="width:${Math.max(4, d.bat * 0.18)}px"></i></span>${d.bat}%${d.vbat ? ` · ${d.vbat.toFixed(2)} V` : ""}`;
+    : `<span class="batt"><i style="width:${Math.max(4, d.bat * 0.18)}px"></i></span>${Number(d.bat)}%${d.vbat ? ` · ${d.vbat.toFixed(2)} V` : ""}`;
   const stats = [
     ["Link", d.connected ? "online" : "offline"],
-    ["Wi-Fi", d.rssi != null ? `${wifiBars(d.rssi)} ${d.rssi} dBm` : "—"],
-    ["Keychain IP", d.ip || "—"],
-    ["Server IP used", d.server_ip || d.host || "—"],
-    ["Firmware", d.fw || "—"],
+    ["Wi-Fi", d.rssi != null ? `${wifiBars(d.rssi)} ${Number(d.rssi)} dBm` : "—"],
+    ["Keychain IP", esc(d.ip || "—")],
+    ["Server IP used", esc(d.server_ip || d.host || "—")],
+    ["Firmware", esc(d.fw || "—")],
     ["Uptime", d.up != null ? fmtUptime(d.up) : "—"],
     ["Free memory", d.heap ? `${Math.round(d.heap / 1024)} KB` : "—"],
     ["Battery", bat],
-    ["Audio drops", d.drop ?? "—"],
+    ["Audio drops", esc(d.drop ?? "—")],
   ];
   $("#devStats").innerHTML = stats.map(([k, v]) => `<div class="stat"><small>${k}</small><b>${v}</b></div>`).join("");
   renderWifi();
@@ -371,6 +409,34 @@ $("#musicCard").addEventListener("click", (e) => {
   const b = e.target.closest("[data-media]");
   if (b) wsSend({ t: "media", a: b.dataset.media });
 });
+// ------------------------------------------------------------------ the phone ended the app ("off": and kept it off)
+function renderStops() {
+  const s = S.stops, closed = !!s && s.kind === "closed";
+  $("#stopsCard").hidden = !s;
+  if (!s) return;
+  const at = new Date(s.at * 1000), clock = (d) => d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  const day = at.toDateString() === new Date().toDateString() ? "today" : `on ${at.toLocaleDateString([], { day: "numeric", month: "long" })}`;
+  $("#stopsTitle").textContent = closed ? "Your phone keeps closing this app" : "Your phone switches this app off";
+  $("#stopsText").textContent = closed
+    ? `It did so ${s.times} times within a day to save memory, last ${day} at ${clock(at)}. The app is back after a second or two, `
+      + "but a recording that is running at that moment loses about 3 seconds."
+      + (s.again ? " You have locked the app before. Please check that the padlock is still there." : "")
+    : `It did so ${s.times > 1 ? `${s.times} times, last ` : ""}${day} at ${clock(at)}`
+      + (s.back ? `, and kept the app off until ${clock(new Date(s.back * 1000))}` : "")
+      + ". As long as the app is off, the keychain finds no phone, and a meeting is not written down.";
+  $("#stopsHowOff").hidden = closed; $("#stopsHowClosed").hidden = !closed;
+  $("#stopsDone").textContent = closed ? "I have locked it" : "I have switched it on";
+  $("#stopsOpen").hidden = closed || !(NATIVE && typeof AndroidBridge.openAutoStart === "function");
+}
+$("#stopsOpen").addEventListener("click", () => AndroidBridge.openAutoStart());
+$("#stopsDone").addEventListener("click", async () => {
+  try {
+    await api("/api/settings", { json: S.stops && S.stops.kind === "closed" ? { stops_locked: true } : { stops_done: true } });
+    S.stops = null; renderStops();
+    toast("Good. This card comes back if the phone does it again");
+  } catch (e) { toast(e.message, true); }
+});
+
 $("#musicAllow").addEventListener("click", () => {
   if (NATIVE_MUSIC) AndroidBridge.openMusicAccess();
   else toast("Open the AI Keychain app on the phone to allow music access", true);
@@ -508,7 +574,7 @@ function renderPipeline() {
   });
   if (idx >= 0 && stage !== "reply") S.failAt = idx;
   const mode = $("#pipeMode");
-  mode.textContent = stage === "idle" || !p.mode ? "idle" : `${p.mode === "chat" ? "AI chat" : "Meeting notes"}${p.stage === "paused" ? " · paused" : ""}`;
+  mode.textContent = stage === "idle" || !p.mode ? "idle" : `${p.mode === "chat" ? "AI chat" : "Meeting notes"}${p.stage === "paused" ? " · paused" : stage === "transcribing" && p.percent != null ? ` · ${p.percent}%` : ""}`;
   mode.className = `chip mode${p.mode ? ` mode-${p.mode}` : ""}`;
 
   const parts = [];
@@ -516,6 +582,10 @@ function renderPipeline() {
   const heardLabel = p.mode === "chat" ? "You said" : (live ? "Transcript (live)" : "Transcript");
   const heardText = p.heard && p.heard.length > 600 ? "… " + p.heard.slice(-600) : p.heard;
   if (p.heard) parts.push(`<div class="bubble"><span class="who">${heardLabel}</span>${esc(heardText)}</div>`);
+  const trouble = p.mode === "note" && stage === "listening" && recordingNow()?.waiting;
+  if (trouble) parts.push(`<div class="bubble err"><span class="who">Waiting</span>${esc(trouble)} The meeting is still being recorded and is safe on this phone. It is written down as soon as this works again.</div>`);
+  else if (p.mode === "note" && stage === "listening" && !p.heard) parts.push('<p class="muted">The words appear here a little while after they are said.</p>');
+  if (["transcribing", "thinking"].includes(p.stage) && p.waiting) parts.push(`<div class="bubble err"><span class="who">Waiting</span>${esc(p.waiting)} The recording is safe on this phone.</div>`);
   if (p.stage === "error" && p.error) parts.push(`<div class="bubble err"><span class="who">Problem</span>${esc(p.error)}</div>`);
   if (p.reply && p.stage === "reply") {
     parts.push(`<div class="bubble ai"><span class="who">${p.mode === "chat" ? "AI chat" : "Meeting notes"}</span>${esc(p.reply)}</div>`);
@@ -538,39 +608,100 @@ document.addEventListener("click", async (e) => {
 
 /* ------------------------------------------------------------------ notes */
 async function loadNotes() {
-  const r = await api("/api/notes").catch(() => null);
-  if (!r) return;
+  const turn = (S.notesTurn = (S.notesTurn || 0) + 1), at = S.meetingsAt;
+  const r = await api("/api/notes").catch(missed);
+  if (r && !r.notes) missed();                               // the phone could not read them just now
+  if (!r?.notes || turn !== S.notesTurn) return;             // asked again meanwhile: that answer is the newer one
   S.notes = r.notes; S.lastNote = r.last_note;
-  renderNotes(); renderPendingNote();
+  if (r.meetings && at === S.meetingsAt) S.meetings = r.meetings;
+  keepPlace(() => { renderNotes(); renderMeetings(); }); renderPendingNote();
+}
+/* New cards above must not push away the note that is being read. */
+function keepPlace(draw) {
+  const card = window.scrollY > 0 && $$("#notesList article").find((a) => a.getBoundingClientRect().bottom > 80);
+  const id = card && card.dataset.id, top = card && card.getBoundingClientRect().top;
+  draw();
+  const now = id && $$("#notesList article").find((a) => a.dataset.id === id);
+  if (now) window.scrollBy(0, now.getBoundingClientRect().top - top);
+}
+const recordingNow = () => (S.meetings || []).find((m) => (m.state === "recording" || m.state === "paused") && !m.test);
+/* What is being recorded or written down right now, from the live channel. */
+function setMeetings(list) {
+  const ids = (a) => (a || []).map((m) => m.id).join();
+  const changed = ids(list) !== ids(S.meetings), trouble = recordingNow()?.waiting;
+  S.meetings = list; S.meetingsAt = (S.meetingsAt || 0) + 1;
+  keepPlace(() => {
+    renderMeetings();
+    if (changed && isView("notes")) renderNotes();           // "Transcribe again" goes away and comes back
+  });
+  if (trouble !== recordingNow()?.waiting) renderPipeline();
 }
 function noteText(n) {
   if (n.type !== "meeting") return `Q: ${n.question}\nA: ${n.answer}`;
   const sec = (t, a) => (a && a.length ? `\n${t}:\n${a.map((x) => `- ${x}`).join("\n")}\n` : "");
   return `${n.title}\n${n.ts}\n\n${n.summary}\n${sec("Key points", n.key_points)}${sec("Decisions", n.decisions)}${sec("Action items", n.action_items)}\nTranscript:\n${n.transcript}`;
 }
+/* A meeting that is being recorded, transcribed or written right now. */
+const clock = (s) => `${s >= 3600 ? `${Math.floor(s / 3600)}:` : ""}${String(Math.floor(s / 60) % 60).padStart(2, "0")}:${String(Math.floor(s) % 60).padStart(2, "0")}`;
+function meetingCard(m) {
+  const text = {
+    recording: ["Recording", "The words appear on the Device tab. Notes follow when you finish (hold D6)."],
+    paused: ["Paused", "Tap D6 on the keychain to go on, hold it to finish."],
+    link_lost: ["Keychain out of reach", "The meeting goes on when it is back (what is said until then is missing). Everything up to here is saved."],
+    transcribing: [`Transcribing · ${m.percent}%`, "Writing down what was said. You can use the keychain for other things."],
+    writing: ["Writing the notes", "The transcript is ready."],
+  }[m.state] || [m.state, ""];
+  const going = m.state === "recording" || m.state === "paused";
+  const at = new Date(m.started_at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+  return `<article class="note meeting now">
+      <p class="q">${esc(text[0])}</p>
+      <p class="meta">Meeting at ${esc(at)} · ${clock(m.seconds)} recorded</p>
+      ${m.state === "transcribing" || m.state === "writing" ? `<div class="meter"><div style="width:${m.state === "writing" ? 100 : m.percent}%"></div></div>` : ""}
+      <p class="a">${m.waiting ? `Waiting: ${esc(m.waiting)} ${going ? "The meeting is still being recorded. It" : "The recording"} is safe on this phone and is written down as soon as it works again.` : esc(text[1])}</p></article>`;
+}
+function renderMeetings() {
+  $("#meetingsNow").innerHTML = (S.meetings || []).map(meetingCard).join("");
+}
+const shortDate = (ts) => {
+  const d = new Date(String(ts).replace(" ", "T"));
+  return isNaN(d) ? ts : d.toLocaleString([], { day: "numeric", month: "short", ...(d.getFullYear() === new Date().getFullYear() ? {} : { year: "numeric" }), hour: "2-digit", minute: "2-digit" });
+};
 function noteCard(n) {
-  const foot = `<footer><span>${n.source === "app" ? "📱" : "🔑"} ${esc(n.ts)}</span>
-        <span><button data-copy="${esc(n.id)}" title="Copy">Copy</button><button data-del="${esc(n.id)}" title="Delete">Delete</button></span></footer>`;
+  const busy = (S.meetings || []).some((m) => m.id === n.recording);
+  const foot = `<footer><span title="${esc(n.ts)}">${n.source === "app" ? "📱" : "🔑"} ${esc(shortDate(n.ts))}</span>
+        <span>${n.has_recording && !busy ? `<button data-again="${esc(n.recording)}" title="Write this meeting down again">Transcribe again</button>` : ""}<button data-copy="${esc(n.id)}" title="Copy">Copy</button><button data-del="${esc(n.id)}" title="Delete">Delete</button></span></footer>`;
   if (n.type !== "meeting") {
-    return `<article class="note"><p class="q">${esc(n.question)}</p><p class="a">${esc(n.answer)}</p>${foot}</article>`;
+    return `<article class="note" data-id="${esc(n.id)}"><p class="q">${esc(n.question)}</p><p class="a">${esc(n.answer)}</p>${foot}</article>`;
   }
   const list = (t, a) => (a && a.length ? `<h4>${t}</h4><ul>${a.map((x) => `<li>${esc(x)}</li>`).join("")}</ul>` : "");
-  const mins = n.duration_s ? `${Math.max(1, Math.round(n.duration_s / 60))} min recording` : "from text";
-  return `<article class="note meeting">
+  const mins = !n.duration_s ? "from text" : n.duration_s < 90 ? `${n.duration_s} s recording` : `${Math.round(n.duration_s / 60)} min recording`;
+  const heard = n.understood_pct == null ? "" : ` · ${n.understood_pct}% heard clearly`;
+  const weak = n.understood_pct != null && n.understood_pct < 70;
+  const warn = [n.problem ? esc(n.problem) : "",
+    n.received_pct != null && n.received_pct < 90 ? `Only ${n.received_pct}% of the sound reached the phone: the Wi-Fi link was weak.` : "",
+    weak ? `Much of this was hard to hear, so the notes may be wrong or miss things.${n.engine === "NVIDIA"
+      ? ` The speech service in use is made for English: for Hindi and Marathi <button class="linkbtn" data-goto="googleKey">add a Google key</button>${n.has_recording ? ", then tap Transcribe again" : ""}.`
+      : " Put the keychain closer to the people who talk."}` : ""].filter(Boolean);
+  return `<article class="note meeting" data-id="${esc(n.id)}">
       <p class="q">${esc(n.title)}</p>
-      <p class="meta">${mins}</p>
+      <p class="meta">${mins}${heard}</p>
+      ${warn.map((w) => `<p class="warnline">${w}</p>`).join("")}
       <p class="a">${esc(n.summary)}</p>
       ${list("Key points", n.key_points)}${list("Decisions", n.decisions)}${list("Action items", n.action_items)}
-      <details><summary>Full transcript</summary><p class="transcript">${esc(n.transcript)}</p></details>
+      <details data-id="${esc(n.id)}"><summary>Full transcript${String(n.transcript).includes("(?)") ? " · (?) = hard to hear, may be wrong" : ""}</summary><p class="transcript">${esc(n.transcript)}</p></details>
       ${foot}</article>`;
 }
 function renderNotes() {
   const q = $("#noteSearch").value.trim().toLowerCase();
   const list = S.notes.filter((n) => !q || noteText(n).toLowerCase().includes(q));
+  const open = new Map($$("#notesList details[open]").map((d) => [d.dataset.id, $(".transcript", d).scrollTop]));
   $("#notesCount").textContent = S.notes.length;
   $("#notesList").innerHTML = list.length
     ? list.map(noteCard).join("")
     : `<div class="empty">${q ? "No notes match your search." : "No notes yet.<br>On the keychain: press D6, let the meeting run, then hold D6 to finish."}</div>`;
+  $$("#notesList details").forEach((d) => {                  // a transcript that is being read stays open, at the same place
+    if (open.has(d.dataset.id)) { d.open = true; $(".transcript", d).scrollTop = open.get(d.dataset.id); }
+  });
 }
 function renderPendingNote() {
   $("#pendingNote").hidden = true;      // notes are saved automatically now
@@ -579,7 +710,20 @@ $("#noteSearch").addEventListener("input", renderNotes);
 $("#notesList").addEventListener("click", async (e) => {
   const del = e.target.closest("[data-del]");
   const cp = e.target.closest("[data-copy]");
-  if (del && confirm("Delete this note?")) {
+  const again = e.target.closest("[data-again]");
+  const to = e.target.closest("[data-goto]");
+  if (to) {
+    showView("settings");
+    $(`#${to.dataset.goto}`).scrollIntoView({ block: "center" });
+    $("input", $(`#${to.dataset.goto}`)).focus({ preventScroll: true });
+  }
+  if (again) {
+    again.disabled = true;
+    const r = await api(`/api/meetings/${again.dataset.again}/again`, { json: {} }).catch(() => ({ ok: false, error: "Server unreachable" }));
+    toast(r.ok ? "Transcribing again. The notes are replaced when it is done." : r.error, !r.ok);
+    loadNotes();
+  }
+  if (del && confirm(S.notes.find((x) => x.id === del.dataset.del)?.has_recording ? "Delete this note and its recording?" : "Delete this note?")) {
     await api(`/api/notes/${del.dataset.del}`, { method: "DELETE" });
     loadNotes();
   }
@@ -589,7 +733,7 @@ $("#notesList").addEventListener("click", async (e) => {
   }
 });
 $("#notesClear").addEventListener("click", async () => {
-  if (!S.notes.length || !confirm(`Delete all ${S.notes.length} notes? This can't be undone.`)) return;
+  if (!S.notes.length || !confirm(`Delete all ${S.notes.length} notes and their recordings? This can't be undone.`)) return;
   await api("/api/notes/clear", { method: "POST" });
   loadNotes(); toast("All notes deleted");
 });
@@ -610,8 +754,9 @@ $("#noteAsk").addEventListener("submit", async (e) => {
 
 /* ------------------------------------------------------------------ chat */
 async function loadChat(scroll = false) {
-  const r = await api("/api/chat").catch(() => null);
-  if (!r) return;
+  const r = await api("/api/chat").catch(missed);
+  if (r && !r.messages) missed();
+  if (!r?.messages) return;
   S.chat = r;
   renderChat(scroll);
 }
@@ -657,7 +802,7 @@ $("#newTopic").addEventListener("click", async () => {
 
 /* ------------------------------------------------------------------ diagnostics */
 async function loadDiag() {
-  const r = await api("/api/diag").catch(() => null);
+  const r = await api("/api/diag").catch(missed);
   if (!r) return;
   S.mic = r.mic || S.mic;
   renderChecks(r.checks.map((c) => ({ ...c, state: c.ok ? "ok" : "bad" })));
@@ -717,8 +862,9 @@ function renderMic(newRecording = false) {
     ["Wind / rumble", has("wind_pct") ? `${m.wind_pct}%` : "—"],
     ["Clipping", has("clip_pct") ? `${m.clip_pct}%` : "—"],
     ["Audio received", has("received_pct") ? `${m.received_pct}%` : "—"],
-    ["Pieces used", has("pieces_kept") ? `${m.pieces_kept} kept · ${m.pieces_unclear} unclear · ${m.pieces_dropped} noise` : "—"],
+    ...(has("pieces_kept") ? [["Pieces used", `${m.pieces_kept} kept · ${m.pieces_unclear} unclear · ${m.pieces_dropped} noise`]] : []),
     ["Words", has("words") ? `${m.words}` : "—"],
+    ...(has("understood_pct") && m.understood_pct >= 0 ? [["Heard clearly", `${m.understood_pct}%`]] : []),
   ];
   $("#micStats").innerHTML = items.map(([k, v]) => `<div class="stat"><small>${k}</small><b>${v}</b></div>`).join("");
   const verdict = m.verdict || (m.seconds ? "" : "no recording yet");
@@ -726,7 +872,12 @@ function renderMic(newRecording = false) {
   v.textContent = verdict ? `Recording quality: ${verdict}` : "";
   v.className = "mic-verdict " + (verdict === "good" ? "good" : verdict === "fair" ? "fair" : verdict ? "poor" : "");
   $("#micTips").innerHTML = (m.tips || []).map((x) => `<li>${esc(x)}</li>`).join("");
-  if (newRecording || !$("#lastAudio").src) $("#lastAudio").src = `/api/audio/last.wav?t=${Date.now()}`;
+  const a = $("#lastAudio");
+  if (newRecording || !a.src) {
+    a.hidden = false;
+    a.onerror = () => { a.hidden = true; };                    // nothing recorded, deleted, or a meeting seen from another device
+    a.src = `/api/audio/last.wav?t=${Date.now()}`;
+  }
 }
 
 /* ------------------------------------------------------------------ mic test */
@@ -842,7 +993,7 @@ function setAiName(n) {
   $("#chatTitle").textContent = `Chat with ${n}`;
 }
 async function loadSettings() {
-  const s = await api("/api/settings").catch(() => null);
+  const s = await api("/api/settings").catch(missed);
   if (!s) return;
   $("#addrList").innerHTML = s.addresses.map((ip) => {
     const url = `http://${ip}:${s.http_port}`;
@@ -852,9 +1003,9 @@ async function loadSettings() {
   $("#setModel").value = s.model;
   if (s.ai_name) { $("#setName").value = s.ai_name; setAiName(s.ai_name); }
   $("#setVosk").value = s.vosk_model_dir;
-  $("#geminiState").textContent = s.gemini_key_set
-    ? `Gemini key: ${s.gemini_key}. Speech is recognised by ${s.speech_engine}.`
-    : `No Gemini key. Speech is recognised by ${s.speech_engine || "the NVIDIA model"}. Get a free key at aistudio.google.com/apikey.`;
+  $("#geminiState").textContent = (s.gemini_key_set ? `Google key: ${s.gemini_key}. ` : "No Google key. ")
+    + `Speech is recognised by ${s.speech_engine || "the NVIDIA model"}.` + (s.gemini_problem ? ` Right now: ${s.gemini_problem}` : "");
+  $("#geminiOff").hidden = !s.gemini_key_set;
   const multi = Array.isArray(s.languages);
   $("#langCard").hidden = !multi;
   if (multi) {
@@ -880,12 +1031,20 @@ $("#addrList").addEventListener("click", (e) => {
 $("#settingsForm").addEventListener("submit", async (e) => {
   e.preventDefault();
   const body = { api_key: $("#setKey").value.trim(), model: $("#setModel").value.trim(), vosk_model_dir: $("#setVosk").value.trim(), gemini_key: $("#setGemini").value.trim(), ai_name: $("#setName").value.trim() };
+  const btn = $("button[type=submit]", e.target);
+  btn.disabled = true;
+  if (body.gemini_key) btn.textContent = "Checking the Google key…";
   const r = await api("/api/settings", { json: body }).catch(() => ({ ok: false, error: "Server unreachable" }));
+  btn.disabled = false; btn.textContent = "Save settings";
   if (r.ok === false) return toast(r.error, true);
   $("#setKey").value = "";
   $("#setGemini").value = "";
   toast("Settings saved");
   loadSettings();
+});
+
+$("#geminiOff").addEventListener("click", () => {
+  if (confirm("Remove the Google key? Speech then goes to the NVIDIA model.")) saveSetting({ gemini_off: true }, "Google key removed");
 });
 
 let deferredInstall = null;
@@ -908,10 +1067,75 @@ if (NATIVE) {
   $("#connectHint").textContent = "The app found this server automatically. Use Switch server if you move it to another computer or to Termux on the phone.";
 }
 
+/* ------------------------------------------------------------------ Claude Code sessions on the laptop */
+/* Only the app itself gets these, once it is paired with laptop_helper/: in a browser and without the helper there is no such tab. */
+async function loadClaude() {
+  const turn = (S.claudeTurn = (S.claudeTurn || 0) + 1);
+  const r = await api(`/api/claude${isView("claude") ? "?look" : ""}`).catch(() => null);
+  if (!r || turn !== S.claudeTurn) return;
+  S.claude = r;
+  $("#tabClaude").hidden = !r.paired;
+  $$(".for-claude").forEach((x) => (x.hidden = !r.paired));
+  SCREEN_HINTS.CLOCK = r.paired ? "D10 = Claude sessions · D6 or D7 = eyes" : "Any button goes back to the eyes";
+  if (r.paired) renderClaude(); else if (isView("claude")) showView("device");
+}
+setInterval(() => { if (isView("claude") && !document.hidden) loadClaude(); }, 10000);
+
+function renderClaude() {
+  const c = S.claude, marks = { o: "open", b: "busy", r: "working", a: "working", q: "waiting" };
+  $("#claudeState").textContent = !c.laptop ? "laptop not connected" : !c.keychain ? "keychain not connected" : "connected";
+  $("#claudeHint").innerHTML = c.laptop
+    ? "On the keychain press <b>D10</b> three times: status, clock, Claude. <b>D7</b> opens a session. Hold <b>D7</b>, speak, and send it with <b>D7</b>. The short answer comes on the keychain, the full one here."
+    : "The helper on the laptop is not running, or the laptop is asleep or on another Wi-Fi. Start it there with <code>python3 laptop_helper/claude_helper.py run</code>";
+  const list = $("#claudeAnswers"), html = (c.answers || []).map((a, i) => `<article class="note">
+      <p class="q">${esc(a.title)}</p>
+      <p class="meta">${esc(folder(a.folder))} · ${esc(at(a.time))}</p>
+      ${a.said ? `<p class="bubble"><span class="who">You said</span>${esc(a.said)}</p>` : ""}
+      ${(a.declined || []).length ? `<p class="warnline">Not allowed from the keychain: ${a.declined.map(esc).join(", ")}</p>` : ""}
+      <div class="a">${markdown(a.answer)}</div>
+      <footer><span></span><span><button data-copyanswer="${i}" title="Copy">Copy</button></span></footer></article>`).join("")
+    || `<div class="empty">No answers yet.</div>`;
+  if (list.dataset.html !== html) { list.innerHTML = html; list.dataset.html = html; }      // what is being read stays where it is
+  $("#claudeSessions").hidden = !(c.sessions || []).length;
+  $("#claudeList").innerHTML = (c.sessions || []).map((s) => `<li><span>${esc(s.title)}<small>${esc(folder(s.folder))} · ${esc(at(s.time))}</small></span>
+      ${marks[s.mark[0]] ? `<span class="chip">${marks[s.mark[0]]}</span>` : ""}</li>`).join("");
+}
+const at = (seconds) => shortDate(new Date(seconds * 1000).toISOString());
+const folder = (path) => String(path).split("/").filter(Boolean).pop() || "/";
+$("#claudeAnswers").addEventListener("click", (e) => {
+  const b = e.target.closest("[data-copyanswer]");
+  if (b) copyText(S.claude.answers[b.dataset.copyanswer].answer);
+});
+
+/* Claude writes Markdown. All of it is escaped first, then a few signs become bold, lists and boxes: the text itself can't add anything to the page. */
+function markdown(text) {
+  const inline = (t) => t.replace(/`([^`]+)`/g, "<code>$1</code>").replace(/\*\*(.+?)\*\*/g, "<b>$1</b>")
+    .replace(/(^|[\s(])\*([^\s*][^*]*)\*(?=[\s).,:;!?]|$)/g, "$1<i>$2</i>")
+    .replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (all, name, to) => (/^https?:/.test(to) && to !== name ? `${name} (${to})` : name));
+  const blocks = [];                                         // [kind, lines]
+  const add = (kind, line) => { const last = blocks[blocks.length - 1]; if (last && last[0] === kind) last[1].push(line); else blocks.push([kind, [line]]); };
+  let code = false;
+  for (const line of esc(text).split("\n")) {
+    const m = /^\s*(?:[-*+]) +(.*)$/.exec(line), h = /^#{1,6} +(.*)$/.exec(line);
+    if (/^\s*```/.test(line)) { code = !code; if (code) blocks.push(["code", []]); }
+    else if (code) blocks[blocks.length - 1][1].push(line);
+    else if (/^\s*\|/.test(line)) add("table", line);
+    else if (h) blocks.push(["h", [inline(h[1])]]);
+    else if (m) add("list", inline(m[1]));
+    else add("text", inline(line));
+  }
+  const row = (line, i) => `<tr>${line.trim().replace(/^\||\|$/g, "").split("|").map((c) => `<t${i ? "d" : "h"}>${inline(c.trim())}</t${i ? "d" : "h"}>`).join("")}</tr>`;
+  const table = (l) => `<div class="cells"><table>${l.filter((x) => !/^[\s|:-]+$/.test(x)).map(row).join("")}</table></div>`;
+  return blocks.map(([kind, l]) => (kind === "code" ? `<pre>${l.join("\n")}</pre>` : kind === "table" ? table(l) : kind === "h" ? `<h4>${l[0]}</h4>`
+    : kind === "list" ? `<ul>${l.map((x) => `<li>${x}</li>`).join("")}</ul>` : l.join("\n").trim() && `<div>${l.join("\n").trim()}</div>`)).join("");
+}
+
 /* ------------------------------------------------------------------ boot */
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js").catch(() => {});
 renderDevice();
 renderPipeline();
 connect();
 const start = location.hash.slice(1);
-if (["device", "notes", "chat", "diag", "settings"].includes(start)) showView(start);
+if (["device", "notes", "chat", "claude", "diag", "settings"].includes(start)) showView(start);
+S.started = true;
+sessionStorage.removeItem("again");

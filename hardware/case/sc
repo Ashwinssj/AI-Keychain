@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Runs the installed SolidCraft CLI (Flatpak) with access to this hardware/ folder only.
+# Usage: ./sc run script.json --out part.stl   |   ./sc snapshot script.json --out shot.png   |   ./sc commands --id solid.shell
+# Always pass ABSOLUTE paths: the Flatpak sandbox only sees the hardware/ folder.
+HW="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+exec flatpak run --filesystem="$HW" --command=solidcraft-cli io.tangencylabs.solidcraft "$@"

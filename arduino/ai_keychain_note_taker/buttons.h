@@ -15,20 +15,28 @@ class Button {
  public:
   Button(uint8_t pin, const char* name) : pin_(pin), name_(name) {}
 
-  void begin() { pinMode(pin_, INPUT_PULLUP); }
+  // ignoreHeld: a button that is already down now counts only after it has been let go once.
+  void begin(bool ignoreHeld = false) {
+    pinMode(pin_, INPUT_PULLUP);
+    if (ignoreHeld && digitalRead(pin_) == LOW) down_ = lastRaw_ = ignoring_ = true;
+  }
   const char* name() const { return name_; }
 
-  // Remote control from the phone app.
-  void virtualDown() { virt_ = true; virtAt_ = millis(); }
+  // Remote control: from the phone app, or (cable) typed on the USB console.
+  void virtualDown(bool cable) { virt_ = true; cable_ = cable; virtAt_ = millis(); }
   void virtualUp() { virt_ = false; }
-  void pulse(uint32_t ms) { pulseUntil_ = millis() + ms; }
+  void pulse(uint32_t ms, bool cable) { pulseUntil_ = millis() + ms; cable_ = cable; }
+
+  // This press came from somebody who has the keychain, not over the network.
+  bool byHand() const { return byHand_; }
 
   // Swallow everything until the button is released (e.g. the press that woke the screen).
   void ignoreUntilRelease() { if (down_) ignoring_ = true; }
 
   void update(uint32_t now) {
-    if (virt_ && now - virtAt_ > 90000) virt_ = false;             // safety: lost "up"
-    bool raw = digitalRead(pin_) == LOW || virt_ || (int32_t)(pulseUntil_ - now) > 0;
+    if (virt_ && (int32_t)(now - virtAt_) > 90000) virt_ = false;  // safety: lost "up"
+    if (pulseUntil_ && (int32_t)(now - pulseUntil_) >= 0) pulseUntil_ = 0;
+    bool raw = digitalRead(pin_) == LOW || virt_ || pulseUntil_;
     if (raw != lastRaw_) { lastRaw_ = raw; changedAt_ = now; }
 
     evPressed_ = evReleased_ = evLong_ = evVLong_ = false;
@@ -36,6 +44,7 @@ class Button {
       down_ = raw;
       if (down_) {
         downAt_ = now;
+        byHand_ = digitalRead(pin_) == LOW || cable_;
         longFired_ = vlongFired_ = false;
         evPressed_ = !ignoring_;
       } else {
@@ -69,7 +78,7 @@ class Button {
   bool lastRaw_ = false, down_ = false, ignoring_ = false;
   bool longFired_ = false, vlongFired_ = false;
   bool evPressed_ = false, evReleased_ = false, evLong_ = false, evVLong_ = false;
-  bool virt_ = false;
+  bool virt_ = false, cable_ = false, byHand_ = false;
   uint32_t virtAt_ = 0, pulseUntil_ = 0;
   uint32_t changedAt_ = 0, downAt_ = 0, heldMs_ = 0;
 };

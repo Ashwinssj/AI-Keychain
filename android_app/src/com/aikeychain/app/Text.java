@@ -58,7 +58,7 @@ final class Text {
 
     /** Sentences the speech model is known to make up when it can't hear real words. */
     static boolean isStockInvention(String t, boolean borderlineAudio) {
-        String n = (t == null ? "" : t).toLowerCase(java.util.Locale.US).replaceAll("[^a-z ]", "").trim();
+        String n = (t == null ? "" : t).toLowerCase(java.util.Locale.US).replaceAll("[^\\p{L}\\p{M}\\p{N} ]", "").trim();     // "मंजूर है, okay" and "500, okay" are answers
         if (n.equals("the last thing that we need to do is to make a decision")) return true;
         if (!borderlineAudio) return false;
         return n.equals("thank you") || n.equals("thanks for watching") || n.equals("thank you for watching")

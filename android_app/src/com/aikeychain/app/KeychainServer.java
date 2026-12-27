@@ -120,11 +120,20 @@ final class KeychainServer {
                 + "Sec-WebSocket-Accept: " + accept + "\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
             out.flush();
 
-            conn = new Conn(s, out);
+            // The keychain says HELLO at once, and gives an attempt up after 8 s. An attempt that says nothing in this time was
+            // given up long ago and arrives only now: it must not take the place of the link that works.
+            s.setSoTimeout(7000);
+            in.mark(1);
+            if (in.read() < 0) return;
+            in.reset();
             s.setSoTimeout(45000);                 // keychain sends STAT every 2 s + pings every 10 s
+            conn = new Conn(s, out, requestLine.startsWith("GET /bench"));
             brain.onDeviceConnected(conn);
             readFrames(conn, new DataInputStream(in));
-        } catch (Exception ignored) {
+        } catch (IOException ignored) {                // the link is gone
+        } catch (Exception e) {
+            StackTraceElement at = e.getStackTrace().length > 0 ? e.getStackTrace()[0] : null;
+            brain.log("keychain", "closed the connection after an error: " + e + (at == null ? "" : " at " + at), "error");
         } finally {
             if (conn != null) {
                 conn.close();
@@ -182,6 +191,11 @@ final class KeychainServer {
         final ByteArrayOutputStream audio = new ByteArrayOutputStream();
         boolean recording;
         String mode = "note";
+        volatile Meeting meeting;            // the meeting this connection is recording
+        volatile long blockedUntil;          // the phone's storage is full: don't start a recording by itself before
+        String odd = "";                     // what didn't fit in the keychain's last status (see Recorder.screen)
+        long endedAt;                        // "REC:END" was missing and has been made up for: it may still come
+        final boolean bench;                 // a test client or a replayed file: nothing is saved, the real keychain isn't touched
         // piece-by-piece transcription (split at pauses)
         final ByteArrayOutputStream seg = new ByteArrayOutputStream();
         int segMs, segSpeechMs, segSilenceMs, segCount;
@@ -197,17 +211,6 @@ final class KeychainServer {
         int piecesKept, piecesDropped, piecesUnclear;            // for the recording report
         long recStartedAt, recEndedAt, pausedAt, pausedMs;
         String lastPiece = "";
-
-        /** Continue a meeting that was being recorded on a connection that dropped. */
-        void adopt(Conn o) {
-            mode = o.mode;
-            segCount = o.segCount;
-            totalSpeechMs = o.totalSpeechMs;
-            audioMs = o.audioMs;
-            lastPiece = o.lastPiece;
-            synchronized (o.live) { synchronized (live) { live.setLength(0); live.append(o.live); } }
-            recording = true;
-        }
         final StringBuilder live = new StringBuilder();
         volatile String segError;
 
@@ -217,9 +220,11 @@ final class KeychainServer {
             this.out = null;
             this.peer = "replay";
             this.local = "";
+            this.bench = true;
         }
 
-        Conn(Socket s, OutputStream out) {
+        Conn(Socket s, OutputStream out, boolean bench) {
+            this.bench = bench;
             this.socket = s;
             this.out = out;
             this.peer = s.getInetAddress().getHostAddress();
